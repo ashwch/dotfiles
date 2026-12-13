@@ -76,7 +76,13 @@ dotfiles/
 │   └── tmux-session          # Session launcher (fzf + zoxide)
 ├── .config/
 │   ├── ghostty/config        # Terminal config (Ghostty/cmux)
+│   ├── rex/init.lua          # Rex keys + agent resume trust rules
+│   ├── gh/config.yml         # GitHub CLI settings (never hosts.yml)
+│   ├── btop/btop.conf        # btop
 │   └── starship.toml         # Prompt theme
+├── .gemini/settings.json     # Gemini CLI settings (never oauth/account files)
+├── .pi/agent/AGENTS.md       # pi global instructions
+├── private/*.sops            # Encrypted private configs (see below)
 ├── .claude/                  # Claude Code settings
 ├── Brewfile                  # Dependencies
 ├── setup.sh                  # One-command install

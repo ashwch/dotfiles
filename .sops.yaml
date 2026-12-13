@@ -5,6 +5,10 @@ creation_rules:
   # Default rule for all files
   - path_regex: \.secrets\.yaml$
     age: age1dgz8fae897a6eslwdgw226t9pze8u84cl2u73s7l0lxmgqrxc9qqqsr9f6
+
+  # Private config files backed up by bin/private-configs
+  - path_regex: private/[^/]+\.sops$
+    age: age1dgz8fae897a6eslwdgw226t9pze8u84cl2u73s7l0lxmgqrxc9qqqsr9f6
   
   # You can add more recipients later:
   # age: >-

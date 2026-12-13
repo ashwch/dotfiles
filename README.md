@@ -194,6 +194,21 @@ Uses SOPS + age for encrypted secrets in `.secrets.yaml`.
 refresh-secrets  # Rebuild cache
 ```
 
+### Private Configs
+
+This repo is public, so configs with host names, work paths or tokens are
+stored only encrypted (same age key) in `private/*.sops`. They are copied, not
+linked: the file in `$HOME` stays the one tools use.
+
+```bash
+private-configs status   # which live files changed since the last save
+private-configs save     # encrypt changed files into private/
+private-configs restore  # new machine: decrypt into $HOME (setup.sh runs this)
+```
+
+The list of files is at the top of `bin/private-configs`. Keep a copy of
+`~/.config/sops/age/keys.txt` in 1Password: without it these can't be decrypted.
+
 ---
 
 ## Troubleshooting
