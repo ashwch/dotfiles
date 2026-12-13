@@ -227,6 +227,21 @@ if [ ! -f "$DOTFILES_DIR/.claude/settings.json" ] && [ ! -f "$DOTFILES_DIR/.clau
     echo "⚠️  No Claude settings found - skipping"
 fi
 
+# Install tool configs that live at the same path under $HOME as in this repo.
+# Each is linked only if the repo has it; the parent folder is created first.
+echo "🔧 Setting up tool configs..."
+link_tool_config() {
+    local relative_path="$1"
+    [ -f "$DOTFILES_DIR/$relative_path" ] || return 0
+    mkdir -p "$(dirname "$HOME/$relative_path")"
+    backup_and_link "$DOTFILES_DIR/$relative_path" "$HOME/$relative_path"
+}
+link_tool_config ".config/rex/init.lua"     # Rex terminal: keys + agent resume rules
+link_tool_config ".config/gh/config.yml"    # GitHub CLI settings (auth stays in hosts.yml)
+link_tool_config ".config/btop/btop.conf"   # btop
+link_tool_config ".gemini/settings.json"    # Gemini CLI settings
+link_tool_config ".pi/agent/AGENTS.md"      # pi global instructions
+
 # Install custom scripts
 echo "🛠️ Setting up custom scripts..."
 if [ -d "$DOTFILES_DIR/bin" ]; then
