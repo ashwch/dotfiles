@@ -40,6 +40,8 @@
 # macOS alert style: the send_notification() function uses `display alert`
 # (modal dialog requiring OK) instead of the upstream `display notification`
 # (auto-dismissing banner). Changed to match our previous claude_alert.sh.
+# Set "desktop_notifications": false in config.json to turn the pop-ups off
+# (sounds keep playing).
 #
 # QUICK CONTROLS
 # --------------
@@ -479,6 +481,8 @@ print('VOLUME=' + q(str(volume)))
 print('PROJECT=' + q(project))
 print('STATUS=' + q(status))
 print('MARKER=' + q(marker))
+if str(cfg.get('desktop_notifications', True)).lower() == 'false':
+    notify = ''
 print('NOTIFY=' + q(notify))
 print('NOTIFY_COLOR=' + q(notify_color))
 print('MSG=' + q(msg))
