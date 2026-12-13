@@ -242,6 +242,16 @@ link_tool_config ".config/btop/btop.conf"   # btop
 link_tool_config ".gemini/settings.json"    # Gemini CLI settings
 link_tool_config ".pi/agent/AGENTS.md"      # pi global instructions
 
+# Private configs (ssh, npm token, Codex, work shell) are stored encrypted in
+# private/ and copied into place, never linked: this repo is public.
+if [ -f "$HOME/.config/sops/age/keys.txt" ]; then
+    echo "🔐 Restoring private configs..."
+    "$DOTFILES_DIR/bin/private-configs" restore
+else
+    echo "ℹ️  No age key at ~/.config/sops/age/keys.txt - skipping private configs."
+    echo "   Copy the key from 1Password, then run: private-configs restore"
+fi
+
 # Install custom scripts
 echo "🛠️ Setting up custom scripts..."
 if [ -d "$DOTFILES_DIR/bin" ]; then

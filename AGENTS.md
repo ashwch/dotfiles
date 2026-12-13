@@ -82,6 +82,7 @@ dotfiles/
 │   └── starship.toml         # Prompt theme
 ├── .gemini/settings.json     # Gemini CLI settings (never oauth/account files)
 ├── .pi/agent/AGENTS.md       # pi global instructions
+├── private/*.sops            # Encrypted private configs (see below)
 ├── .claude/                  # Claude Code settings
 ├── Brewfile                  # Dependencies
 ├── setup.sh                  # One-command install

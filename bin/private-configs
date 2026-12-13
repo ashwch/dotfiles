@@ -1,0 +1,96 @@
+#!/bin/bash
+# Back up private config files, encrypted with sops + age, into ~/dotfiles/private.
+#
+# This repo is public. These files hold host names, work paths or tokens, so they
+# are stored only encrypted, and cannot be symlinked: the live file in $HOME is
+# the one tools read and write, and this script copies it in or out.
+#
+#   private-configs save      encrypt changed live files into the repo
+#   private-configs restore   decrypt the repo copies into $HOME (new machine)
+#   private-configs status    show which files differ
+#
+# The age recipient is set in .sops.yaml. Decrypting needs the age key in
+# ~/.config/sops/age/keys.txt; without it nothing here can be read back, so keep
+# a copy of that key outside this machine (1Password).
+
+set -euo pipefail
+
+readonly DOTFILES_DIR="${DOTFILES_DIR:-$HOME/dotfiles}"
+readonly PRIVATE_DIR="$DOTFILES_DIR/private"
+
+# Live path under $HOME  ->  encrypted copy under private/
+readonly PRIVATE_FILES=(
+    ".ssh/config:ssh-config.sops"
+    ".npmrc:npmrc.sops"
+    ".zshrc.work:zshrc-work.sops"
+    ".codex/config.toml:codex-config-toml.sops"
+    ".codex/hooks.json:codex-hooks-json.sops"
+    ".config/courage-session/claudec.zsh:courage-session-claudec-zsh.sops"
+    ".config/courage-session/mcp.json:courage-session-mcp-json.sops"
+)
+
+decrypt_to_stdout() {
+    sops --config "$DOTFILES_DIR/.sops.yaml" --decrypt --input-type json --output-type binary "$1"
+}
+
+save_one() {
+    local live_path="$1" encrypted_path="$2"
+    if [[ ! -f "$live_path" ]]; then
+        echo "skip     ~/${live_path#"$HOME"/} (not on this machine)"
+        return
+    fi
+    if [[ -f "$encrypted_path" ]] && cmp -s "$live_path" <(decrypt_to_stdout "$encrypted_path"); then
+        echo "same     ~/${live_path#"$HOME"/}"
+        return
+    fi
+    sops --config "$DOTFILES_DIR/.sops.yaml" --encrypt --filename-override "$encrypted_path" \
+        --input-type binary --output-type json "$live_path" > "$encrypted_path.tmp"
+    mv "$encrypted_path.tmp" "$encrypted_path"
+    echo "saved    ~/${live_path#"$HOME"/}"
+}
+
+restore_one() {
+    local live_path="$1" encrypted_path="$2"
+    if [[ ! -f "$encrypted_path" ]]; then
+        echo "skip     ~/${live_path#"$HOME"/} (no saved copy)"
+        return
+    fi
+    if [[ -f "$live_path" ]] && cmp -s "$live_path" <(decrypt_to_stdout "$encrypted_path"); then
+        echo "same     ~/${live_path#"$HOME"/}"
+        return
+    fi
+    mkdir -p "$(dirname "$live_path")"
+    if [[ -f "$live_path" ]]; then
+        cp -p "$live_path" "$live_path.before-restore.$(date +%Y%m%d_%H%M%S)"
+    fi
+    (umask 077 && decrypt_to_stdout "$encrypted_path" > "$live_path.tmp")
+    mv "$live_path.tmp" "$live_path"
+    echo "restored ~/${live_path#"$HOME"/}"
+}
+
+status_one() {
+    local live_path="$1" encrypted_path="$2"
+    if [[ ! -f "$encrypted_path" ]]; then
+        echo "unsaved  ~/${live_path#"$HOME"/}"
+    elif [[ ! -f "$live_path" ]]; then
+        echo "missing  ~/${live_path#"$HOME"/} (run restore)"
+    elif cmp -s "$live_path" <(decrypt_to_stdout "$encrypted_path"); then
+        echo "same     ~/${live_path#"$HOME"/}"
+    else
+        echo "changed  ~/${live_path#"$HOME"/} (run save)"
+    fi
+}
+
+command_name="${1:-}"
+case "$command_name" in
+    save | restore | status) ;;
+    *)
+        echo "Usage: private-configs {save|restore|status}"
+        exit 1
+        ;;
+esac
+
+mkdir -p "$PRIVATE_DIR"
+for entry in "${PRIVATE_FILES[@]}"; do
+    "${command_name}_one" "$HOME/${entry%%:*}" "$PRIVATE_DIR/${entry#*:}"
+done
