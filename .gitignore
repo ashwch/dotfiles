@@ -10,3 +10,5 @@
 
 # OS files
 .DS_Store
+# Backups tools leave next to tracked files
+*.bak
