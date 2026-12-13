@@ -28,10 +28,12 @@ setopt HIST_BEEP
 setopt SHARE_HISTORY
 setopt EXTENDED_HISTORY
 
-# Safer defaults: fail when any command in a pipeline
-# fails, and avoid clobbering files accidentally.
+# Safer default: fail when any command in a pipeline fails.
 set -o pipefail        # Return status from rightmost failing command in a pipeline
-setopt NO_CLOBBER      # Prevent '>' from truncating files; use '>|' to override
+
+# Leave noclobber off. cmux rewrites its own temp claude shim with `>`
+# during shell startup, and zsh prints `file exists` when noclobber is on.
+unsetopt NO_CLOBBER
 
 # Directory navigation
 setopt AUTO_PUSHD
@@ -75,6 +77,10 @@ fi
 # The directory lives in dotfiles/.zsh/completions/ and is symlinked:
 #   ~/.zsh → dotfiles/.zsh
 fpath=(~/.zsh/completions $fpath)
+# Docker Desktop ships its completions here. Added to fpath before compinit so
+# they load with everything else; Docker's own installer block ran a second,
+# uncached compinit at the end of this file, which cost ~350ms per shell.
+[[ -d ~/.docker/completions ]] && fpath=(~/.docker/completions $fpath)
 
 # Initialize completion system
 autoload -Uz compinit
@@ -988,3 +994,7 @@ asdf() {
 # See dotfiles/.config/peon-ping/peon.sh for full documentation.
 alias peon="bash ~/.claude/hooks/peon-ping/peon.sh"
 [ -f ~/.claude/hooks/peon-ping/completions.bash ] && source ~/.claude/hooks/peon-ping/completions.bash
+
+# Courage Slack -> terminal sessions
+[ -f "$HOME/.config/courage-session/claudec.zsh" ] && source "$HOME/.config/courage-session/claudec.zsh"
+
