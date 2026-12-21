@@ -861,7 +861,8 @@ SECRETS_CACHE_TTL=300
 load_sops_secrets() {
     # Check cache validity
     if [[ -f "$SECRETS_CACHE" ]]; then
-        local cache_mod_time=$(stat -f %m "$SECRETS_CACHE" 2>/dev/null || stat -c %Y "$SECRETS_CACHE" 2>/dev/null || echo 0)
+        # GNU stat first: on Linux `stat -f %m` reports the filesystem and breaks the math below.
+        local cache_mod_time=$(stat -c %Y "$SECRETS_CACHE" 2>/dev/null || stat -f %m "$SECRETS_CACHE" 2>/dev/null || echo 0)
         local cache_age=$(($(date +%s) - cache_mod_time))
         
         if [[ $cache_age -lt $SECRETS_CACHE_TTL ]]; then
