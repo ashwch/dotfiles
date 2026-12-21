@@ -96,7 +96,10 @@ sync_now() {
         fi
     fi
     if [[ "$before" != "$after" ]]; then
-        if git diff --quiet "$before" "$after" -- private/ ':!private/guides.tar.gz.sops'; then :; else
+        # Only private-configs' files need a person; agent instructions, guides and
+        # the xonix bundle are applied above or are documents.
+        if git diff --quiet "$before" "$after" -- private/ ':!private/guides.tar.gz.sops' \
+            ':!private/agents.md.sops' ':!private/xonix/'; then :; else
             notes+="; encrypted private files changed: run private-configs status"
         fi
         if git diff --quiet "$before" "$after" -- setup.sh; then :; else
