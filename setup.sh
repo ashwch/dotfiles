@@ -242,6 +242,11 @@ link_tool_config ".config/btop/btop.conf"   # btop
 link_tool_config ".gemini/settings.json"    # Gemini CLI settings
 link_tool_config ".pi/agent/AGENTS.md"      # pi global instructions
 
+# Pull and apply main every 10 minutes, so changes merged from any machine
+# reach this one.
+echo "🔄 Installing dotfiles-sync..."
+"$DOTFILES_DIR/bin/dotfiles-sync" install
+
 # Private configs (ssh, npm token, Codex, work shell) are stored encrypted in
 # private/ and copied into place, never linked: this repo is public.
 if [ -f "$HOME/.config/sops/age/keys.txt" ]; then

@@ -196,6 +196,26 @@ Uses SOPS + age for encrypted secrets in `.secrets.yaml`.
 refresh-secrets  # Rebuild cache
 ```
 
+### Keeping every machine in sync
+
+Every machine with a clone (the Mac, the Linux server, any other) pulls `main`
+every 10 minutes and applies it, so a change merged from one machine reaches
+all of them. Make changes on any machine through a pull request as usual.
+
+```bash
+dotfiles-sync install    # once per machine (setup.sh does it on macOS)
+dotfiles-sync status     # the last result
+dotfiles-sync            # sync now
+```
+
+Most configs are symlinks into this repo, so pulling applies them; the agent
+instructions are rebuilt after each pull. It never overwrites local work: it
+skips and says why when the clone is on another branch, has its own commits on
+`main`, or has local edits the update would touch. A new shell prints a warning
+while the last sync has a problem. Encrypted files in `private/` are never
+restored automatically, since a machine may keep its own version: the status
+says when they changed, and `private-configs status` shows the difference.
+
 ### Private Configs
 
 This repo is public, so configs with host names, work paths or tokens are
