@@ -216,6 +216,19 @@ while the last sync has a problem. Encrypted files in `private/` are never
 restored automatically, since a machine may keep its own version: the status
 says when they changed, and `private-configs status` shows the difference.
 
+### Agent instructions
+
+Claude Code, Codex, Antigravity and Pi get the same global instructions on
+every machine, built by `agent-instructions` from the encrypted
+`private/agents.md.sops`, Pi's own `agents/pi.md` and the machine's
+`~/.config/agents/local.md` (not in the repo). `dotfiles-sync` rebuilds them
+after each pull.
+
+```bash
+agent-instructions show > /tmp/agents.md   # edit it, then:
+agent-instructions save /tmp/agents.md     # encrypt, rebuild; commit through a PR
+```
+
 ### Guides for agents
 
 `~/guides/` holds guides every agent reads (the writing tone guide, and any
