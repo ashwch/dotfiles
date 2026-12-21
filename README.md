@@ -211,6 +211,10 @@ private-configs restore  # new machine: decrypt into $HOME (setup.sh runs this)
 The list of files is at the top of `bin/private-configs`. Keep a copy of
 `~/.config/sops/age/keys.txt` in 1Password: without it these can't be decrypted.
 
+`private/xonix/` holds the encrypted runbook and config copies for my remote dev
+server; its [README](private/xonix/README.md) says what is inside and how to read
+it.
+
 ---
 
 ## Troubleshooting
