@@ -184,7 +184,9 @@ dotfiles/
 
 ### Machine-Specific Settings
 
-Create `~/.zshrc.work` — automatically sourced if present.
+Create `~/.zshrc.work` — automatically sourced if present (synced encrypted via `bin/private-configs`).
+
+For settings that belong to one machine only (for example a Linux server's `EDITOR`, `BROWSER` or Linux-only aliases), create `~/.zshrc.local`. It is never synced or saved, and `.zshrc` loads it last so it overrides everything above.
 
 ### Secrets
 

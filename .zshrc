@@ -998,3 +998,7 @@ alias peon="bash ~/.claude/hooks/peon-ping/peon.sh"
 # Courage Slack -> terminal sessions
 [ -f "$HOME/.config/courage-session/claudec.zsh" ] && source "$HOME/.config/courage-session/claudec.zsh"
 
+
+# Machine-local overrides (never in this repo), loaded last so they win.
+# Example: a Linux server that sets EDITOR, BROWSER and Linux-only aliases.
+[[ -f ~/.zshrc.local ]] && source ~/.zshrc.local
