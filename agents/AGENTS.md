@@ -34,8 +34,26 @@ asked, and say what you did.
      it (ask first if another worktree might still use it).
   Never clean up a worktree another session or person is using.
 
-## Writing as the owner
+## Guides
 
-Before drafting anything posted as me (Slack, X, social posts, emails in my
-voice), read `~/guides/writing-tone-guide-x-and-social.md`. Guides for every
-agent live in `~/guides/` on each machine.
+Guides for every agent live in `~/guides/` on each machine, listed in
+`~/guides/README.md`. Before a task, check that list for a guide that covers it
+and read it.
+
+- **Writing as me:** before drafting anything posted as me (Slack, X, social
+  posts, emails in my voice), read `~/guides/writing-tone-guide-x-and-social.md`.
+
+## When I correct you
+
+When I correct a mistake, or you learn something you did not know that would
+matter again, offer to record it in a guide so no agent repeats it.
+
+- **Always ask me first.** Say which guide it belongs in (an existing one from
+  `~/guides/README.md`, or a new one with its file name) and show the exact
+  text. Some lessons belong to one task only; I decide.
+- Once I agree, write it as a short rule plus the reason: what went wrong and
+  what to do instead. A new guide also gets a line in `~/guides/README.md`.
+- Then run `guides save` in `~/dotfiles` and open a pull request for the
+  updated `private/guides.tar.gz.sops` (never push to main). Other machines get
+  it automatically after the merge.
+- Never put secrets, passwords or tokens in a guide; name the 1Password item.

@@ -1,0 +1,106 @@
+#!/bin/bash
+# Back up and sync ~/guides (guides every agent reads, such as the writing tone
+# guide) as one encrypted file, private/guides.tar.gz.sops. One bundle, so even
+# the guide names stay private in this public repo.
+#
+#   guides status    which guides differ from the saved copy
+#   guides save      encrypt ~/guides into the repo (then commit it through a PR)
+#   guides restore   decrypt the saved copy into ~/guides; a guide that differs is
+#                    backed up to ~/guides/.backups/ first, and guides that exist
+#                    only here are left alone
+#
+# dotfiles-sync runs `restore` when a pull brings a new bundle, so a guide saved
+# on one machine reaches all of them. Needs the age key (see bin/private-configs).
+set -euo pipefail
+DOTFILES_DIR="${DOTFILES_DIR:-$HOME/dotfiles}"
+GUIDES_DIR="${GUIDES_DIR:-$HOME/guides}"
+readonly DOTFILES_DIR GUIDES_DIR
+readonly BUNDLE="$DOTFILES_DIR/private/guides.tar.gz.sops"
+readonly SOPS_ARGS=(--config "$DOTFILES_DIR/.sops.yaml")
+
+WORK_DIR="$(mktemp -d)"
+readonly WORK_DIR
+trap 'rm -rf "$WORK_DIR"' EXIT
+chmod 700 "$WORK_DIR"
+
+# Unpack the saved bundle into $WORK_DIR/saved (empty when nothing is saved yet).
+load_saved_copy() {
+    mkdir -p "$WORK_DIR/saved"
+    [[ -f "$BUNDLE" ]] || return 0
+    sops "${SOPS_ARGS[@]}" --decrypt --input-type json --output-type binary "$BUNDLE" |
+        tar xzf - -C "$WORK_DIR/saved"
+}
+
+# Guide paths relative to a folder, skipping hidden files (.backups, .DS_Store).
+list_guides() {
+    (cd "$1" && find . -type f ! -path '*/.*' | sed 's|^\./||' | sort)
+}
+
+show_status() {
+    load_saved_copy
+    mkdir -p "$GUIDES_DIR"
+    local any_difference=0 guide
+    while IFS= read -r guide; do
+        if [[ ! -f "$WORK_DIR/saved/$guide" ]]; then
+            echo "unsaved  $guide (run guides save)"; any_difference=1
+        elif ! cmp -s "$GUIDES_DIR/$guide" "$WORK_DIR/saved/$guide"; then
+            echo "changed  $guide"; any_difference=1
+        fi
+    done < <(list_guides "$GUIDES_DIR")
+    while IFS= read -r guide; do
+        if [[ ! -f "$GUIDES_DIR/$guide" ]]; then
+            echo "missing  $guide (run guides restore)"; any_difference=1
+        fi
+    done < <(list_guides "$WORK_DIR/saved")
+    [[ $any_difference == 1 ]] || echo "same     all guides"
+}
+
+save_guides() {
+    [[ -d "$GUIDES_DIR" ]] || { echo "no $GUIDES_DIR" >&2; exit 1; }
+    load_saved_copy
+    if diff -rq -x '.*' "$GUIDES_DIR" "$WORK_DIR/saved" >/dev/null 2>&1; then
+        echo "same     nothing to save"
+        return
+    fi
+    if grep -rlE 'ops_ey[A-Za-z0-9]|xox[abpr]-[0-9]|hooks\.slack\.com/services/T|BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20}|github_pat_|AGE-SECRET-KEY-' \
+        --exclude='.*' "$GUIDES_DIR"; then
+        echo "refusing: the guides above look like they hold a secret; keep it in 1Password" >&2
+        exit 1
+    fi
+    (cd "$GUIDES_DIR" && list_guides . | COPYFILE_DISABLE=1 tar czf "$WORK_DIR/guides.tgz" -T -)
+    sops "${SOPS_ARGS[@]}" --encrypt --filename-override "$BUNDLE" \
+        --input-type binary --output-type json "$WORK_DIR/guides.tgz" > "$BUNDLE.tmp"
+    mv "$BUNDLE.tmp" "$BUNDLE"
+    echo "saved    $(list_guides "$GUIDES_DIR" | wc -l | tr -d ' ') guides into private/guides.tar.gz.sops (commit it through a PR)"
+}
+
+restore_guides() {
+    [[ -f "$BUNDLE" ]] || { echo "skip     no saved guides"; return; }
+    load_saved_copy
+    (umask 077 && mkdir -p "$GUIDES_DIR")
+    local backup_dir guide
+    backup_dir="$GUIDES_DIR/.backups/$(date +%Y%m%d_%H%M%S)"
+    while IFS= read -r guide; do
+        if [[ -f "$GUIDES_DIR/$guide" ]] && cmp -s "$GUIDES_DIR/$guide" "$WORK_DIR/saved/$guide"; then
+            continue
+        fi
+        if [[ -f "$GUIDES_DIR/$guide" ]]; then
+            mkdir -p "$(dirname "$backup_dir/$guide")"
+            cp -p "$GUIDES_DIR/$guide" "$backup_dir/$guide"
+            echo "backed up $guide to ${backup_dir#"$HOME"/}"
+        fi
+        mkdir -p "$(dirname "$GUIDES_DIR/$guide")"
+        cp "$WORK_DIR/saved/$guide" "$GUIDES_DIR/$guide"
+        echo "restored $guide"
+    done < <(list_guides "$WORK_DIR/saved")
+}
+
+case "${1:-}" in
+    status) show_status ;;
+    save) save_guides ;;
+    restore) restore_guides ;;
+    *)
+        echo "usage: guides {status|save|restore}" >&2
+        exit 1
+        ;;
+esac

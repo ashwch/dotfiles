@@ -84,6 +84,7 @@ dotfiles/
 ├── agents/                   # Global agent instructions (bin/agent-instructions builds them)
 ├── private/*.sops            # Encrypted private configs (see below)
 ├── bin/dotfiles-sync         # Pull and apply main every 10 minutes on each machine
+├── bin/guides                # ~/guides, encrypted as private/guides.tar.gz.sops
 ├── private/xonix/            # Encrypted remote dev server runbook (README.md explains)
 ├── .claude/                  # Claude Code settings
 ├── Brewfile                  # Dependencies

@@ -256,6 +256,7 @@ echo "🔄 Installing dotfiles-sync..."
 if [ -f "$HOME/.config/sops/age/keys.txt" ]; then
     echo "🔐 Restoring private configs..."
     "$DOTFILES_DIR/bin/private-configs" restore
+    "$DOTFILES_DIR/bin/guides" restore
 else
     echo "ℹ️  No age key at ~/.config/sops/age/keys.txt - skipping private configs."
     echo "   Copy the key from 1Password, then run: private-configs restore"

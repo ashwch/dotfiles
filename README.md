@@ -216,6 +216,18 @@ while the last sync has a problem. Encrypted files in `private/` are never
 restored automatically, since a machine may keep its own version: the status
 says when they changed, and `private-configs status` shows the difference.
 
+### Guides for agents
+
+`~/guides/` holds guides every agent reads (the writing tone guide, and any
+others). They are stored as one encrypted file, `private/guides.tar.gz.sops`,
+so even their names stay private.
+
+```bash
+guides status   # what differs from the saved copy
+guides save     # after editing a guide; then commit through a pull request
+guides restore  # dotfiles-sync does this when a pull brings new guides
+```
+
 ### Private Configs
 
 This repo is public, so configs with host names, work paths or tokens are

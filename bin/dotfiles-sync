@@ -11,8 +11,9 @@
 # applies them. After a pull it also rebuilds the agent instructions. It never
 # overwrites local work: it skips (and says why) when the clone is on another
 # branch, has its own commits on main, or has local edits the pull would touch.
-# Encrypted private files are never restored automatically, because a machine
+# Encrypted private configs are never restored automatically, because a machine
 # may keep its own version (run `private-configs status` when told they changed).
+# Guides (bin/guides) are the exception: there is one version, so they are restored.
 set -uo pipefail
 DOTFILES_DIR="${DOTFILES_DIR:-$HOME/dotfiles}"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-sync"
@@ -84,8 +85,18 @@ sync_now() {
     fi
 
     local notes=""
+    # Guides have one version for every machine, so a new bundle is restored
+    # (a guide that differs locally is backed up first).
+    if [[ "$before" != "$after" ]] && ! git diff --quiet "$before" "$after" -- private/guides.tar.gz.sops \
+        || { [[ -f private/guides.tar.gz.sops ]] && [[ ! -d "${GUIDES_DIR:-$HOME/guides}" ]]; }; then
+        if bin/guides restore >>"$LOG_FILE" 2>&1; then
+            notes+="; guides restored"
+        else
+            notes+="; guides could not be restored (age key missing?): run guides restore"
+        fi
+    fi
     if [[ "$before" != "$after" ]]; then
-        if git diff --quiet "$before" "$after" -- private/; then :; else
+        if git diff --quiet "$before" "$after" -- private/ ':!private/guides.tar.gz.sops'; then :; else
             notes+="; encrypted private files changed: run private-configs status"
         fi
         if git diff --quiet "$before" "$after" -- setup.sh; then :; else
@@ -93,7 +104,7 @@ sync_now() {
         fi
         record_status "ok: updated ${before:0:7}..${after:0:7}$notes"
     else
-        record_status "ok: up to date at ${after:0:7}"
+        record_status "ok: up to date at ${after:0:7}$notes"
     fi
 }
 
