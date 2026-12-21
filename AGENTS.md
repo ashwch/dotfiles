@@ -83,6 +83,7 @@ dotfiles/
 ├── .gemini/settings.json     # Gemini CLI settings (never oauth/account files)
 ├── .pi/agent/AGENTS.md       # pi global instructions
 ├── private/*.sops            # Encrypted private configs (see below)
+├── bin/dotfiles-sync         # Pull and apply main every 10 minutes on each machine
 ├── private/xonix/            # Encrypted remote dev server runbook (README.md explains)
 ├── .claude/                  # Claude Code settings
 ├── Brewfile                  # Dependencies

@@ -1000,6 +1000,14 @@ alias peon="bash ~/.claude/hooks/peon-ping/peon.sh"
 [ -f "$HOME/.config/courage-session/claudec.zsh" ] && source "$HOME/.config/courage-session/claudec.zsh"
 
 
+# dotfiles-sync (bin/dotfiles-sync) keeps this clone in step with GitHub. Say so
+# when its last run hit a problem, so a stuck machine does not go unnoticed.
+if [[ -o interactive && -r "${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-sync/status" ]]; then
+    _dotfiles_sync_status=$(<"${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-sync/status")
+    [[ "$_dotfiles_sync_status" == *" problem: "* ]] && print -P "%F{yellow}dotfiles-sync:%f ${_dotfiles_sync_status}"
+    unset _dotfiles_sync_status
+fi
+
 # Machine-local overrides (never in this repo), loaded last so they win.
 # Example: a Linux server that sets EDITOR, BROWSER and Linux-only aliases.
 [[ -f ~/.zshrc.local ]] && source ~/.zshrc.local

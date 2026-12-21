@@ -1,0 +1,181 @@
+#!/bin/bash
+# Keep this machine's dotfiles in step with GitHub's main branch.
+#
+#   dotfiles-sync              pull main and apply it now (the timer runs this)
+#   dotfiles-sync status       the last result
+#   dotfiles-sync install      run every 10 minutes (launchd on macOS, systemd user timer on Linux)
+#   dotfiles-sync uninstall    stop the timer
+#
+# Changes reach main through pull requests from any machine; every machine with a
+# clone then picks them up. Most configs are symlinks into this repo, so pulling
+# applies them. After a pull it also rebuilds the agent instructions. It never
+# overwrites local work: it skips (and says why) when the clone is on another
+# branch, has its own commits on main, or has local edits the pull would touch.
+# Encrypted private files are never restored automatically, because a machine
+# may keep its own version (run `private-configs status` when told they changed).
+set -uo pipefail
+DOTFILES_DIR="${DOTFILES_DIR:-$HOME/dotfiles}"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-sync"
+readonly DOTFILES_DIR STATE_DIR
+readonly STATUS_FILE="$STATE_DIR/status" LOG_FILE="$STATE_DIR/log"
+readonly LAUNCHD_LABEL="com.ashwch.dotfiles-sync"
+readonly LAUNCHD_PLIST="$HOME/Library/LaunchAgents/$LAUNCHD_LABEL.plist"
+readonly SYSTEMD_DIR="$HOME/.config/systemd/user"
+
+record_status() {
+    local status="$1"
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M')" "$status" > "$STATUS_FILE"
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$status" >> "$LOG_FILE"
+    tail -n 500 "$LOG_FILE" > "$LOG_FILE.tmp" && mv "$LOG_FILE.tmp" "$LOG_FILE"
+}
+
+# Fetch over HTTPS: the repo is public, so a timer never waits on an SSH key or
+# password prompt.
+get_public_url() {
+    local url
+    url="$(git -C "$DOTFILES_DIR" remote get-url origin)"
+    case "$url" in
+        git@github.com:*) url="https://github.com/${url#git@github.com:}" ;;
+        ssh://git@github.com/*) url="https://github.com/${url#ssh://git@github.com/}" ;;
+    esac
+    printf '%s\n' "$url"
+}
+
+sync_now() {
+    local lock_dir="$STATE_DIR/lock"
+    if ! mkdir "$lock_dir" 2>/dev/null; then
+        echo "another sync is running" >&2
+        return 0
+    fi
+    trap 'rmdir "$lock_dir"' RETURN
+
+    cd "$DOTFILES_DIR" || { record_status "problem: no clone at $DOTFILES_DIR"; return 1; }
+    local branch
+    branch="$(git branch --show-current)"
+    if [[ "$branch" != main ]]; then
+        record_status "skipped: the clone is on branch '$branch', not main"
+        return 0
+    fi
+    if ! GIT_TERMINAL_PROMPT=0 git fetch --quiet "$(get_public_url)" \
+        +refs/heads/main:refs/remotes/origin/main 2>>"$LOG_FILE"; then
+        record_status "offline: could not reach GitHub, will retry"
+        return 0
+    fi
+
+    local before after
+    before="$(git rev-parse HEAD)"
+    after="$(git rev-parse origin/main)"
+    if [[ "$before" != "$after" ]]; then
+        if ! git merge-base --is-ancestor "$before" "$after"; then
+            record_status "problem: main has commits that are not on GitHub; push them through a pull request or reset"
+            return 1
+        fi
+        if ! git merge --ff-only --quiet origin/main 2>>"$LOG_FILE"; then
+            record_status "problem: local edits clash with the update; commit or discard them (git status)"
+            return 1
+        fi
+    fi
+
+    if [[ -x bin/agent-instructions ]]; then
+        bin/agent-instructions >>"$LOG_FILE" 2>&1 || {
+            record_status "problem: bin/agent-instructions failed (see $LOG_FILE)"
+            return 1
+        }
+    fi
+
+    local notes=""
+    if [[ "$before" != "$after" ]]; then
+        if git diff --quiet "$before" "$after" -- private/; then :; else
+            notes+="; encrypted private files changed: run private-configs status"
+        fi
+        if git diff --quiet "$before" "$after" -- setup.sh; then :; else
+            notes+="; setup.sh changed: check whether it links something new"
+        fi
+        record_status "ok: updated ${before:0:7}..${after:0:7}$notes"
+    else
+        record_status "ok: up to date at ${after:0:7}"
+    fi
+}
+
+install_timer() {
+    local script_path="$DOTFILES_DIR/bin/dotfiles-sync"
+    if [[ "$(uname -s)" == Darwin ]]; then
+        mkdir -p "$(dirname "$LAUNCHD_PLIST")"
+        cat > "$LAUNCHD_PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LAUNCHD_LABEL</string>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$script_path</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>DOTFILES_DIR</key><string>$DOTFILES_DIR</string>
+  </dict>
+  <key>StartInterval</key><integer>600</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>/dev/null</string>
+  <key>StandardErrorPath</key><string>/dev/null</string>
+</dict>
+</plist>
+PLIST
+        launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL" 2>/dev/null || true
+        launchctl bootstrap "gui/$(id -u)" "$LAUNCHD_PLIST"
+        echo "installed: launchd agent $LAUNCHD_LABEL, every 10 minutes"
+    else
+        mkdir -p "$SYSTEMD_DIR"
+        cat > "$SYSTEMD_DIR/dotfiles-sync.service" <<UNIT
+[Unit]
+Description=Pull and apply dotfiles from GitHub main
+
+[Service]
+Type=oneshot
+Environment=DOTFILES_DIR=$DOTFILES_DIR
+Environment=PATH=/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash $script_path
+UNIT
+        cat > "$SYSTEMD_DIR/dotfiles-sync.timer" <<UNIT
+[Unit]
+Description=Pull and apply dotfiles every 10 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+        systemctl --user daemon-reload
+        systemctl --user enable --now dotfiles-sync.timer
+        echo "installed: systemd user timer dotfiles-sync.timer, every 10 minutes"
+        if ! loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q yes; then
+            echo "note: the timer runs only while you are logged in; 'sudo loginctl enable-linger $USER' keeps it running"
+        fi
+    fi
+}
+
+uninstall_timer() {
+    if [[ "$(uname -s)" == Darwin ]]; then
+        launchctl bootout "gui/$(id -u)/$LAUNCHD_LABEL" 2>/dev/null || true
+        rm -f "$LAUNCHD_PLIST"
+    else
+        systemctl --user disable --now dotfiles-sync.timer 2>/dev/null || true
+        rm -f "$SYSTEMD_DIR/dotfiles-sync.service" "$SYSTEMD_DIR/dotfiles-sync.timer"
+        systemctl --user daemon-reload
+    fi
+    echo "uninstalled"
+}
+
+mkdir -p "$STATE_DIR"
+case "${1:-}" in
+    "") sync_now ;;
+    status) cat "$STATUS_FILE" 2>/dev/null || echo "never run" ;;
+    install) install_timer ;;
+    uninstall) uninstall_timer ;;
+    *)
+        echo "usage: dotfiles-sync [status|install|uninstall]" >&2
+        exit 1
+        ;;
+esac
