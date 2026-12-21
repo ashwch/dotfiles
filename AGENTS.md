@@ -81,7 +81,7 @@ dotfiles/
 │   ├── btop/btop.conf        # btop
 │   └── starship.toml         # Prompt theme
 ├── .gemini/settings.json     # Gemini CLI settings (never oauth/account files)
-├── .pi/agent/AGENTS.md       # pi global instructions
+├── agents/                   # Global agent instructions (bin/agent-instructions builds them)
 ├── private/*.sops            # Encrypted private configs (see below)
 ├── bin/dotfiles-sync         # Pull and apply main every 10 minutes on each machine
 ├── private/xonix/            # Encrypted remote dev server runbook (README.md explains)

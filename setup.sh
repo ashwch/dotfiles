@@ -240,7 +240,11 @@ link_tool_config ".config/rex/init.lua"     # Rex terminal: keys + agent resume 
 link_tool_config ".config/gh/config.yml"    # GitHub CLI settings (auth stays in hosts.yml)
 link_tool_config ".config/btop/btop.conf"   # btop
 link_tool_config ".gemini/settings.json"    # Gemini CLI settings
-link_tool_config ".pi/agent/AGENTS.md"      # pi global instructions
+
+# Global instructions for Claude, Codex, Antigravity and Pi, built from agents/
+# plus this machine's own ~/.config/agents/local.md.
+echo "🤖 Writing agent instructions..."
+"$DOTFILES_DIR/bin/agent-instructions"
 
 # Pull and apply main every 10 minutes, so changes merged from any machine
 # reach this one.
