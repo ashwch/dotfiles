@@ -9,6 +9,10 @@ creation_rules:
   # Private config files backed up by bin/private-configs
   - path_regex: private/[^/]+\.sops$
     age: age1dgz8fae897a6eslwdgw226t9pze8u84cl2u73s7l0lxmgqrxc9qqqsr9f6
+
+  # Encrypted runbook and config copies for my remote dev server (private/xonix/README.md)
+  - path_regex: private/xonix/[^/]+\.sops$
+    age: age1dgz8fae897a6eslwdgw226t9pze8u84cl2u73s7l0lxmgqrxc9qqqsr9f6
   
   # You can add more recipients later:
   # age: >-

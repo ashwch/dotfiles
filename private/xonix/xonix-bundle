@@ -1,0 +1,47 @@
+#!/bin/bash
+# Read or update the encrypted xonix bundle. See README.md in this folder.
+#
+#   xonix-bundle show        print RUNBOOK.md
+#   xonix-bundle unpack DIR  decrypt and unpack everything into DIR (created, mode 700)
+#   xonix-bundle pack DIR    pack DIR (RUNBOOK.md, server/, mac/) and encrypt it back
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DOTFILES_DIR="$(cd "$HERE/../.." && pwd)"
+readonly HERE DOTFILES_DIR
+readonly BUNDLE="$HERE/xonix.tar.gz.sops"
+readonly SOPS_ARGS=(--config "$DOTFILES_DIR/.sops.yaml")
+
+decrypt() {
+    sops "${SOPS_ARGS[@]}" --decrypt --input-type json --output-type binary "$BUNDLE"
+}
+
+case "${1:-}" in
+    show)
+        decrypt | tar xzf - -O RUNBOOK.md
+        ;;
+    unpack)
+        dir="${2:?usage: xonix-bundle unpack DIR}"
+        (umask 077 && mkdir -p "$dir")
+        decrypt | tar xzf - -C "$dir"
+        echo "unpacked into $dir (delete it when done)"
+        ;;
+    pack)
+        dir="${2:?usage: xonix-bundle pack DIR}"
+        [[ -f "$dir/RUNBOOK.md" ]] || { echo "no RUNBOOK.md in $dir" >&2; exit 1; }
+        if grep -rlE 'ops_ey[A-Za-z0-9]|xox[abpr]-[0-9]|hooks\.slack\.com/services/T|BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20}|github_pat_' "$dir"; then
+            echo "refusing: the files above look like they hold a secret; keep it in 1Password" >&2
+            exit 1
+        fi
+        tmp="$(mktemp)"
+        trap 'rm -f "$tmp" "$BUNDLE.tmp"' EXIT
+        (cd "$dir" && COPYFILE_DISABLE=1 tar czf "$tmp" RUNBOOK.md server mac)
+        sops "${SOPS_ARGS[@]}" --encrypt --filename-override "$BUNDLE" \
+            --input-type binary --output-type json "$tmp" > "$BUNDLE.tmp"
+        mv "$BUNDLE.tmp" "$BUNDLE"
+        echo "encrypted $dir into ${BUNDLE#"$DOTFILES_DIR"/}"
+        ;;
+    *)
+        echo "usage: xonix-bundle {show|unpack DIR|pack DIR}" >&2
+        exit 1
+        ;;
+esac
