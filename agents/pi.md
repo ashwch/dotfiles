@@ -1,6 +1,6 @@
-# Pi Global Instructions
+## Pi only
 
-## Machine Notes
+### Node.js
 
  To install or switch the global Node.js version, run:
 
