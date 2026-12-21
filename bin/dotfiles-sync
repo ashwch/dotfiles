@@ -20,6 +20,12 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles-sync"
 readonly DOTFILES_DIR STATE_DIR
 readonly STATUS_FILE="$STATE_DIR/status" LOG_FILE="$STATE_DIR/log"
 readonly LAUNCHD_LABEL="com.ashwch.dotfiles-sync"
+# launchd and systemd start this without the login shell's environment. sops then
+# looks for the age key in its platform default (~/Library/Application Support on
+# macOS) and misses ~/.config/sops/age/keys.txt, so point at it.
+if [[ -z "${SOPS_AGE_KEY_FILE:-}" && -f "$HOME/.config/sops/age/keys.txt" ]]; then
+    export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt"
+fi
 readonly LAUNCHD_PLIST="$HOME/Library/LaunchAgents/$LAUNCHD_LABEL.plist"
 readonly SYSTEMD_DIR="$HOME/.config/systemd/user"
 

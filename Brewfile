@@ -14,6 +14,7 @@ brew "pango"
 brew "ripgrep"
 brew "sops"
 brew "age"
+brew "rsync"           # current rsync; macOS ships a limited openrsync
 brew "starship"
 brew "tldr"
 brew "tmux"
