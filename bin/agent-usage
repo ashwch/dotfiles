@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""How much plan usage each coding agent has left on this machine.
+
+    agent-usage          a table: agent, window, % left, when it resets, and a verdict
+    agent-usage --json   the same, for agents to read
+
+Sources (all local; agy asks its own server):
+- Claude Code: the snapshot its status line saves to ~/.local/state/agent-usage/claude*.json
+  (Claude gives plan limits only to the status line; it is as fresh as the last interactive render).
+- Codex: the latest `rate_limits` event in ~/.codex/sessions (as fresh as the last Codex turn).
+- Antigravity (agy): `agy usage --json`, live.
+- Pi: no meter of its own; it spends the quota of its default provider (shown as a note).
+
+Verdict per window: "low" when under 15% is left and the window resets more than a day away
+(weekly limits); "wait" when a short window is under 15% (it comes back within hours); else "ok".
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+LOW_PERCENT_LEFT = 15
+LONG_WAIT_SECONDS = 24 * 3600
+HOME = Path.home()
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "agent-usage"
+
+
+def build_row(agent: str, window: str, percent_left: float | None, resets_at: float | None,
+              source_age_seconds: float | None, note: str = "") -> dict:
+    now = time.time()
+    if resets_at and resets_at <= now:
+        # The window reset after this reading was taken, so it is full again.
+        percent_left, note = 100.0, (note + "; reset since reading").lstrip("; ")
+    seconds_to_reset = max(0.0, resets_at - now) if resets_at else None
+    verdict = "ok" if percent_left is not None else "-"
+    if percent_left is not None and percent_left < LOW_PERCENT_LEFT:
+        verdict = "low" if (seconds_to_reset or 0) > LONG_WAIT_SECONDS else "wait"
+    return {
+        "agent": agent,
+        "window": window,
+        "percent_left": None if percent_left is None else round(percent_left, 1),
+        "resets_at": resets_at,
+        "hours_to_reset": None if seconds_to_reset is None else round(seconds_to_reset / 3600, 1),
+        "reading_age_hours": None if source_age_seconds is None else round(source_age_seconds / 3600, 1),
+        "verdict": verdict,
+        "note": note,
+    }
+
+
+def get_claude_rows() -> list[dict]:
+    rows = []
+    for path in sorted(STATE_DIR.glob("claude*.json")):
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        age = time.time() - record.get("saved_at", 0)
+        label = "claude" if path.name == "claude.json" else f"claude ({record.get('config_dir', path.stem)})"
+        windows = record.get("rate_limits") or {}
+        for key, name in (("five_hour", "5 hours"), ("seven_day", "weekly")):
+            window = windows.get(key)
+            if isinstance(window, dict) and window.get("used_percentage") is not None:
+                rows.append(build_row(label, name, 100 - float(window["used_percentage"]),
+                                      window.get("resets_at"), age))
+    if not rows:
+        rows.append(build_row("claude", "-", None, None, None,
+                              "no reading yet: open an interactive Claude session once"))
+    return rows
+
+
+def get_latest_codex_limits() -> tuple[dict | None, float | None]:
+    sessions = HOME / ".codex" / "sessions"
+    files = sorted(sessions.glob("*/*/*/rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in files[:10]:
+        try:
+            lines = path.read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            if '"rate_limits"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            limits = find_key(event, "rate_limits")
+            if isinstance(limits, dict) and limits.get("primary"):
+                return limits, path.stat().st_mtime
+    return None, None
+
+
+def find_key(value, key: str):
+    if isinstance(value, dict):
+        if key in value:
+            return value[key]
+        for child in value.values():
+            found = find_key(child, key)
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for child in value:
+            found = find_key(child, key)
+            if found is not None:
+                return found
+    return None
+
+
+def get_codex_rows() -> list[dict]:
+    limits, read_at = get_latest_codex_limits()
+    if not limits:
+        return [build_row("codex", "-", None, None, None, "no reading yet: run one Codex turn")]
+    age = time.time() - read_at if read_at else None
+    rows = []
+    for key in ("primary", "secondary"):
+        window = limits.get(key)
+        if not isinstance(window, dict) or window.get("used_percent") is None:
+            continue
+        minutes = window.get("window_minutes") or 0
+        name = "weekly" if minutes >= 7 * 24 * 60 else f"{round(minutes / 60)} hours"
+        rows.append(build_row("codex", name, 100 - float(window["used_percent"]), window.get("resets_at"),
+                              age, f"plan {limits.get('plan_type') or '?'}"))
+    return rows
+
+
+def get_agy_rows() -> list[dict]:
+    try:
+        result = subprocess.run(["agy", "usage", "--json"], capture_output=True, text=True, timeout=30)
+        response = json.loads(result.stdout).get("response", "")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return [build_row("agy", "-", None, None, None, "not installed or not signed in")]
+    rows = []
+    for line in response.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3 or not parts[2].rstrip("%").replace(".", "", 1).isdigit():
+            continue
+        group, window, left = parts[0], parts[1], float(parts[2].rstrip("%"))
+        resets_at = None
+        if len(parts) > 3 and parts[3]:
+            try:
+                resets_at = time.mktime(time.strptime(parts[3], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+            except ValueError:
+                resets_at = None
+        name = "weekly" if "Weekly" in window else "5 hours"
+        rows.append(build_row(f"agy {group.replace(' models', '').replace(' Models', '')}", name, left,
+                              resets_at, 0))
+    return rows or [build_row("agy", "-", None, None, None,
+                              "not signed in: run agy once to sign in")]
+
+
+def get_pi_rows() -> list[dict]:
+    try:
+        settings = json.loads((HOME / ".pi" / "agent" / "settings.json").read_text())
+    except (OSError, ValueError):
+        return [build_row("pi", "-", None, None, None, "not set up")]
+    provider = settings.get("defaultProvider") or "?"
+    model = settings.get("defaultModel") or "?"
+    shares = {"openai-codex": "spends the Codex limit above"}.get(provider, "see that provider's own meter")
+    return [build_row("pi", "-", None, None, None, f"default {provider}/{model}: {shares}")]
+
+
+def format_table(rows: list[dict]) -> str:
+    header = ["agent", "window", "left", "resets in", "verdict", "note"]
+    table = [header]
+    for row in rows:
+        left = "?" if row["percent_left"] is None else f"{row['percent_left']:g}%"
+        hours = row["hours_to_reset"]
+        resets = "-" if hours is None else (f"{hours:g}h" if hours < 48 else f"{hours / 24:.1f}d")
+        note = row["note"]
+        if row["reading_age_hours"] and row["reading_age_hours"] >= 1:
+            note = (note + f"; reading {row['reading_age_hours']:g}h old").lstrip("; ")
+        table.append([row["agent"], row["window"], left, resets, row["verdict"], note])
+    widths = [max(len(line[i]) for line in table) for i in range(len(header) - 1)]
+    return "\n".join("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(line[:-1])) + "  " + line[-1]
+                     for line in table)
+
+
+def main() -> None:
+    rows = get_claude_rows() + get_codex_rows() + get_agy_rows() + get_pi_rows()
+    if "--json" in sys.argv[1:]:
+        print(json.dumps(rows, indent=2))
+    else:
+        print(format_table(rows))
+
+
+if __name__ == "__main__":
+    main()

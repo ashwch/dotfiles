@@ -86,6 +86,7 @@ dotfiles/
 ├── private/*.sops            # Encrypted private configs (see below)
 ├── bin/dotfiles-sync         # Pull and apply main every 10 minutes on each machine
 ├── bin/guides                # ~/guides, encrypted as private/guides.tar.gz.sops
+├── bin/agent-usage           # Plan usage left for Claude, Codex, agy and Pi on this machine
 ├── private/xonix/            # Encrypted remote dev server runbook (README.md explains)
 ├── .claude/                  # Claude Code settings
 ├── Brewfile                  # Dependencies
