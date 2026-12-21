@@ -241,10 +241,11 @@ link_tool_config ".config/gh/config.yml"    # GitHub CLI settings (auth stays in
 link_tool_config ".config/btop/btop.conf"   # btop
 link_tool_config ".gemini/settings.json"    # Gemini CLI settings
 
-# Global instructions for Claude, Codex, Antigravity and Pi, built from agents/
-# plus this machine's own ~/.config/agents/local.md.
+# Global instructions for Claude, Codex, Antigravity and Pi, built from the
+# encrypted private/agents.md.sops, agents/pi.md and this machine's own
+# ~/.config/agents/local.md. Needs the age key.
 echo "🤖 Writing agent instructions..."
-"$DOTFILES_DIR/bin/agent-instructions"
+"$DOTFILES_DIR/bin/agent-instructions" || echo "ℹ️  Agent instructions skipped (no age key yet); run agent-instructions once it is in place."
 
 # Pull and apply main every 10 minutes, so changes merged from any machine
 # reach this one.
@@ -256,6 +257,7 @@ echo "🔄 Installing dotfiles-sync..."
 if [ -f "$HOME/.config/sops/age/keys.txt" ]; then
     echo "🔐 Restoring private configs..."
     "$DOTFILES_DIR/bin/private-configs" restore
+    "$DOTFILES_DIR/bin/guides" restore
 else
     echo "ℹ️  No age key at ~/.config/sops/age/keys.txt - skipping private configs."
     echo "   Copy the key from 1Password, then run: private-configs restore"
