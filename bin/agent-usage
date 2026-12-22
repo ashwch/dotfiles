@@ -4,10 +4,11 @@
     agent-usage          a table: agent, window, % left, when it resets, and a verdict
     agent-usage --json   the same, for agents to read
 
-Sources (all local; agy asks its own server):
+Sources (Codex and agy ask their own servers; the rest is local):
 - Claude Code: the snapshot its status line saves to ~/.local/state/agent-usage/claude*.json
   (Claude gives plan limits only to the status line; it is as fresh as the last interactive render).
-- Codex: the latest `rate_limits` event in ~/.codex/sessions (as fresh as the last Codex turn).
+- Codex: `codex app-server`, live and without spending any plan usage. If that fails, the latest `rate_limits`
+  event in ~/.codex/sessions (as fresh as the last Codex turn).
 - Antigravity (agy): `agy usage --json`, live.
 - Pi: no meter of its own; it spends the quota of its default provider (shown as a note).
 
@@ -18,13 +19,16 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 LOW_PERCENT_LEFT = 15
 LONG_WAIT_SECONDS = 24 * 3600
+CODEX_SECONDS = 15
 HOME = Path.home()
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "agent-usage"
 
@@ -72,7 +76,57 @@ def get_claude_rows() -> list[dict]:
     return rows
 
 
+def ask_codex_for_limits() -> dict | None:
+    """The live limits from Codex's own command, written the way its session files write them."""
+    requests = (
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent-usage", "version": "1"}}},
+        {"method": "initialized"},
+        {"id": 2, "method": "account/rateLimits/read"},
+    )
+    try:
+        process = subprocess.Popen(["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    except OSError:
+        return None
+    # `codex` may be a launcher, so the whole group is stopped.
+    stop = threading.Timer(CODEX_SECONDS, lambda: os.killpg(process.pid, signal.SIGKILL))
+    stop.start()
+    try:
+        # It stops at the end of its input, so that stays open until the answer is here.
+        process.stdin.write("".join(json.dumps(request) + "\n" for request in requests))
+        process.stdin.flush()
+        for line in process.stdout:
+            answer = json.loads(line)
+            if answer.get("id") == 2:
+                break
+        else:
+            return None
+        limits = answer["result"]["rateLimits"]
+        return {
+            "plan_type": limits.get("planType"),
+            **{key: {"used_percent": window["usedPercent"], "window_minutes": window.get("windowDurationMins"),
+                     "resets_at": window.get("resetsAt")}
+               for key in ("primary", "secondary") if (window := limits.get(key))},
+        }
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    finally:
+        stop.cancel()
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+        try:
+            process.stdin.close()
+        except OSError:
+            pass  # it was gone before it read everything
+
+
 def get_latest_codex_limits() -> tuple[dict | None, float | None]:
+    live = ask_codex_for_limits()
+    if live and live.get("primary"):
+        return live, time.time()
     sessions = HOME / ".codex" / "sessions"
     files = sorted(sessions.glob("*/*/*/rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
     for path in files[:10]:
