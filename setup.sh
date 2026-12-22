@@ -71,9 +71,9 @@ brew install --cask font-fira-code-nerd-font
 echo "🔍 Setting up FZF..."
 $(brew --prefix)/opt/fzf/install --key-bindings --completion --no-update-rc
 
-# Install Python with UV (separate installer for latest version)
-echo "🐍 Setting up Python environment..."
-curl -LsSf https://astral.sh/uv/install.sh | sh
+# uv manages Python versions, environments and tools
+echo "🐍 Installing uv..."
+brew install uv
 
 # Install standalone pnpm and use it to manage Node.js.
 #
@@ -111,6 +111,10 @@ remove_pnpm_shell_block "$HOME/.bashrc"
 
 export PATH="$PNPM_HOME/bin:$PATH"
 pnpm runtime set node lts -g
+
+# Some projects swap in pnpm 10, which needs this for `pnpm add -g` to work.
+mkdir -p "$HOME/.config/pnpm"
+grep -qs '^global-bin-dir=' "$HOME/.config/pnpm/rc" || echo "global-bin-dir=$PNPM_HOME/bin" >> "$HOME/.config/pnpm/rc"
 
 # Print the exact binaries that a fresh shell should find. This makes PATH bugs
 # obvious during setup instead of later inside an editor, script, or agent.

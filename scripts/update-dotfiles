@@ -10,13 +10,10 @@ echo "🔄 Updating dotfiles and system packages..."
 # Navigate to dotfiles directory
 cd "$HOME/dotfiles"
 
-# Update Brewfile
-echo "📦 Updating Brewfile..."
-brew bundle dump --force --file=Brewfile
-
 # Update Homebrew and packages
 echo "🍺 Updating Homebrew packages..."
 brew update && brew upgrade
+brew bundle --file=Brewfile
 
 # Cleanup old versions
 echo "🧹 Cleaning up old package versions..."

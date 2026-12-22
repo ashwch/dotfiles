@@ -4,11 +4,15 @@
 
 ## Overview
 
-macOS development environment with **Ghostty/cmux** terminal setup. Fast shell startup (~50ms), modern CLI tools, keyboard-driven workflows.
+Development setup shared by a Mac and a Linux server: shell, terminals (Rex, Ghostty/cmux, tmux), coding agents and encrypted private files. `bin/dotfiles-sync` applies `main` on every machine every 10 minutes, so a merged change reaches both systems: keep shared files working on macOS and Linux. The Brewfile serves both; `setup.sh` is for macOS only.
+
+Keep `README.md` a short front page. Details belong in `docs/`: `TERMINALS.md` (shortcuts), `SYNC_AND_PRIVATE_FILES.md` (syncing, encryption, agent instructions), `INSTALLING.md` (where each kind of tool comes from) and `NODE_TOOLCHAIN.md`.
 
 ## Architecture
 
-### Terminal (Ghostty / cmux)
+### Terminals
+
+Rex is configured in `.config/rex/init.lua` with the same `Ctrl-a` keys as tmux.
 
 Both Ghostty and cmux (libghostty-based) read the same config (`~/.config/ghostty/config`):
 
@@ -139,9 +143,8 @@ Conventional commits. Common aliases: `gs` (status), `gp` (push), `gpoh` (push o
 # Performance testing
 time zsh -i -c exit
 
-# Add package and update Brewfile
-brew install <package>
-brew bundle dump --force --file=Brewfile
+# Add a tool: see docs/INSTALLING.md. Edit the Brewfile by hand, never with `brew bundle dump`
+brew bundle --file ~/dotfiles/Brewfile
 
 # tmux sessions
 tmux-session                     # Interactive session picker
@@ -162,7 +165,7 @@ wt /path/to/repo                 # Explicit repo path
 When adding new tools:
 1. Measure startup impact: `time zsh -i -c exit`
 2. Use conditional loading: `command -v tool &>/dev/null && ...`
-3. Update Brewfile if installed via Homebrew
+3. Install and record it as `docs/INSTALLING.md` says
 4. Test that missing tools don't break config
 
 ## Troubleshooting

@@ -40,6 +40,7 @@ export PNPM_HOME="$HOME/.local/share/pnpm"
 typeset -U path PATH        # Deduplicate PATH while preserving order
 path=(
   $PNPM_HOME/bin
+  /opt/homebrew/opt/rustup/bin   # Rust from rustup, ahead of any Homebrew rust
   /opt/homebrew/bin
   /opt/homebrew/sbin
   $HOME/.local/bin
@@ -52,6 +53,7 @@ export PATH
 # Tool-specific PATH additions that should be available in
 # all shells (interactive and non-interactive).
 path+=(
+  $HOME/.cargo/bin              # rustup on Linux, and cargo install
   $HOME/.lmstudio/bin           # LM Studio CLI
   $HOME/.antigravity/antigravity/bin  # Antigravity virtualenv
 )

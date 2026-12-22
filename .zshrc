@@ -166,7 +166,7 @@ alias yb="pnpm run build"
 alias yd="pnpm dev"
 
 # pnpm aliases
-alias pi="pnpm install"
+# No "pi" alias: pi is a coding agent. Use "ni" for pnpm install.
 alias pa="pnpm add"
 alias pad="pnpm add --save-dev"
 alias pr="pnpm run"
