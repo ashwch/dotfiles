@@ -4,9 +4,9 @@
 
 # --- Every machine ---
 
-tap "ashwch/tap"
+tap "ashwch/tap", trusted: true
 tap "diversioteam/tap", "https://github.com/DiversioTeam/homebrew-tap", trusted: true
-tap "oven-sh/bun"
+tap "oven-sh/bun", trusted: true
 
 # Shell and files
 brew "bat"

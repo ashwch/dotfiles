@@ -112,6 +112,10 @@ remove_pnpm_shell_block "$HOME/.bashrc"
 export PATH="$PNPM_HOME/bin:$PATH"
 pnpm runtime set node lts -g
 
+# Some projects swap in pnpm 10, which needs this for `pnpm add -g` to work.
+mkdir -p "$HOME/.config/pnpm"
+grep -qs '^global-bin-dir=' "$HOME/.config/pnpm/rc" || echo "global-bin-dir=$PNPM_HOME/bin" >> "$HOME/.config/pnpm/rc"
+
 # Print the exact binaries that a fresh shell should find. This makes PATH bugs
 # obvious during setup instead of later inside an editor, script, or agent.
 echo "   pnpm: $(command -v pnpm)"
