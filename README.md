@@ -34,14 +34,14 @@ git clone https://github.com/ashwch/dotfiles ~/dotfiles
 ~/dotfiles/setup.sh
 ```
 
-It installs the tools and everything in the [Brewfile](Brewfile), copies the
+It installs everything in the [Brewfile](Brewfile), copies the
 files it replaces to `~/dotfiles_backup_<date>`, links the configs and turns on
 syncing. It is safe to run again.
 
 ### Linux
 
-`setup.sh` is for macOS only. On Linux, install zsh, git, sops and the tools you
-want, then link the shared configs:
+`setup.sh` is for macOS only. On Linux, install zsh, git and
+[Homebrew](https://brew.sh), then link the shared configs:
 
 ```bash
 git clone https://github.com/ashwch/dotfiles ~/dotfiles && cd ~/dotfiles
@@ -52,12 +52,12 @@ for f in .zshrc .zshenv .zsh .gitconfig .fzf.zsh .inputrc .editorconfig .tmux.co
   if [ -e ~/"$f" ] && [ ! -L ~/"$f" ]; then mv ~/"$f" ~/"$f.before-dotfiles"; fi
   ln -sfn ~/dotfiles/"$f" ~/"$f"
 done
+sudo ln -s /home/linuxbrew/.linuxbrew /opt/homebrew   # the configs use the Mac's path
+/opt/homebrew/bin/brew bundle --file Brewfile
+export PATH="/opt/homebrew/bin:$PATH"
 bin/guides restore && bin/agent-instructions
 bin/dotfiles-sync install
 ```
-
-The shell looks for Homebrew's plugins in `/opt/homebrew`. With Homebrew on
-Linux, link that path to `/home/linuxbrew/.linuxbrew`.
 
 To rebuild my own server, start from [its encrypted runbook](private/xonix/README.md).
 
@@ -74,6 +74,11 @@ To rebuild my own server, start from [its encrypted runbook](private/xonix/READM
 | `secrets edit` | Edit the encrypted environment secrets |
 | `tmux-session` | Pick or start a tmux session |
 | `wt` | Browse git worktrees |
+
+## Install something
+
+Each kind of tool has one way in, the same on every machine: usually `brew install`
+and a line in the [Brewfile](Brewfile). [Which way for what](docs/INSTALLING.md).
 
 ## Change something
 
@@ -93,7 +98,8 @@ bin/                  the commands above
 agents/  .claude/     agent settings that can be public
 private/              encrypted files (*.sops)
 docs/                 the details
-Brewfile  setup.sh    Mac install
+Brewfile              tools for both machines
+setup.sh              Mac install
 ```
 
 ## If you're not me

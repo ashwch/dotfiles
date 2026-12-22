@@ -71,9 +71,9 @@ brew install --cask font-fira-code-nerd-font
 echo "🔍 Setting up FZF..."
 $(brew --prefix)/opt/fzf/install --key-bindings --completion --no-update-rc
 
-# Install Python with UV (separate installer for latest version)
-echo "🐍 Setting up Python environment..."
-curl -LsSf https://astral.sh/uv/install.sh | sh
+# uv manages Python versions, environments and tools
+echo "🐍 Installing uv..."
+brew install uv
 
 # Install standalone pnpm and use it to manage Node.js.
 #
