@@ -72,6 +72,7 @@ To rebuild my own server, start from [its encrypted runbook](private/xonix/READM
 | `guides status` | Which agent guides changed since the last save |
 | `private-configs status` | Which private configs changed since the last save |
 | `secrets edit` | Edit the encrypted environment secrets |
+| `agent-top --watch` | On the server: which agents, leftovers and temp files hold memory. [How to use it](docs/AGENT_TOP.md) |
 | `tmux-session` | Pick or start a tmux session |
 | `wt` | Browse git worktrees |
 
