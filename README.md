@@ -1,293 +1,104 @@
-# Dotfiles
+# dotfiles
 
-> Opinionated macOS development environment with Ghostty/cmux terminal setup.
+My development setup for a Mac and an always-on Linux server: the same shell,
+the same keys and the same coding agents on both, kept in step automatically.
 
-Fast shell startup (~50ms), modern CLI tools, and keyboard-driven workflows.
+```mermaid
+flowchart LR
+    PR["Pull request<br/>from any machine"] --> main["main"]
+    main -->|every 10 minutes| mac["Mac"]
+    main -->|every 10 minutes| linux["Linux server"]
+    mac & linux --> live["Shell, terminals, git<br/>and agent instructions"]
+```
 
-## Highlights
+## What's in here
 
-- **Dual Terminal** — Ghostty and cmux share the same config with native pane management
-- **Optional tmux** — Run `tmux-session` for session persistence, use prefix keys for tmux panes
-- **Native Shortcuts** — Cmd+D, Cmd+W use native panes in both Ghostty and cmux
-- **Fast Shell** — Lazy loading, conditional configuration, ~50ms startup
-- **Modern Tools** — eza, zoxide, ripgrep, fd, bat, fzf, wt, starship
-- **Python/Node Ready** — UV + auto-uv-env, pnpm-managed Node.js
+| | |
+| --- | --- |
+| **Shell** | zsh with no framework, Starship prompt, `eza`, `zoxide`, `ripgrep`, `fd`, `bat`, `fzf` |
+| **Terminals** | [Rex](.config/rex/init.lua), [Ghostty](.config/ghostty/config) (cmux reads the same file) and [tmux](.tmux.conf). [Keyboard shortcuts](docs/TERMINALS.md) |
+| **Coding agents** | One set of instructions and guides for Claude Code, Codex, Antigravity and Pi |
+| **Languages** | Python through `uv`, Node.js through [standalone pnpm](docs/NODE_TOOLCHAIN.md) |
+| **Editor** | [Zed](.config/zed/settings.json) settings, keys and extensions |
+| **Private files** | Work settings, guides and server notes, readable only with my key. [How it works](docs/SYNC_AND_PRIVATE_FILES.md) |
 
----
+## Set up a machine
 
-## Quick Start
+First put the age key from 1Password at `~/.config/sops/age/keys.txt`. Without
+it everything still installs, except the private files and agent instructions.
+
+### Mac
 
 ```bash
 git clone https://github.com/ashwch/dotfiles ~/dotfiles
-cd ~/dotfiles && ./setup.sh
+~/dotfiles/setup.sh
 ```
 
----
+It installs the tools and everything in the [Brewfile](Brewfile), copies the
+files it replaces to `~/dotfiles_backup_<date>`, links the configs and turns on
+syncing. It is safe to run again.
 
-## Terminals
+### Linux
 
-### Ghostty / cmux
+`setup.sh` is for macOS only. On Linux, install zsh, git, sops and the tools you
+want, then link the shared configs:
 
-Both terminals read the same `~/.config/ghostty/config`. Pane management uses native shortcuts.
+```bash
+git clone https://github.com/ashwch/dotfiles ~/dotfiles && cd ~/dotfiles
+for f in .zshrc .zshenv .zsh .gitconfig .fzf.zsh .inputrc .editorconfig .tmux.conf \
+         .config/starship.toml .config/git/ignore .config/rex/init.lua \
+         .config/gh/config.yml .config/btop/btop.conf; do
+  mkdir -p ~/"$(dirname "$f")"
+  if [ -e ~/"$f" ] && [ ! -L ~/"$f" ]; then mv ~/"$f" ~/"$f.before-dotfiles"; fi
+  ln -sfn ~/dotfiles/"$f" ~/"$f"
+done
+bin/guides restore && bin/agent-instructions
+bin/dotfiles-sync install
+```
 
-| Shortcut | Action |
-|----------|--------|
-| `Cmd+D` | Split right |
-| `Cmd+Shift+D` | Split down |
-| `Cmd+Option+Arrow` | Navigate panes |
-| `Cmd+Ctrl+Arrow` | Resize panes |
-| `Cmd+W` | Close pane |
-| `Cmd+Shift+Enter` | Toggle zoom |
-| `Cmd+T` | New tab |
-| `Cmd+N` | New window/workspace |
+The shell looks for Homebrew's plugins in `/opt/homebrew`. With Homebrew on
+Linux, link that path to `/home/linuxbrew/.linuxbrew`.
 
-### tmux (optional)
+To rebuild my own server, start from [its encrypted runbook](private/xonix/README.md).
 
-Run `tmux-session` to start a tmux session with the fzf picker. Inside tmux, use prefix keys:
+## Everyday commands
 
-| Shortcut | Action |
-|----------|--------|
-| `Ctrl-a \|` | Split right |
-| `Ctrl-a -` | Split down |
-| `Ctrl-a h/j/k/l` | Navigate panes |
-| `Ctrl-a H/J/K/L` | Resize panes |
-| `Ctrl-a x` | Close pane |
-| `Ctrl-a z` | Toggle zoom |
-| `Ctrl-a d` | Detach |
+| Command | What it does |
+| --- | --- |
+| `dotfiles-sync status` | Did the last sync work? |
+| `dotfiles-sync` | Sync now |
+| `agent-usage` | How much of each coding agent's plan is left |
+| `agent-instructions show` | Print the shared agent instructions |
+| `guides status` | Which agent guides changed since the last save |
+| `private-configs status` | Which private configs changed since the last save |
+| `secrets edit` | Edit the encrypted environment secrets |
+| `tmux-session` | Pick or start a tmux session |
+| `wt` | Browse git worktrees |
 
-**tmux plugins (via TPM):**
+## Change something
 
-| Shortcut | Plugin | Action |
-|----------|--------|--------|
-| `Ctrl-a Tab` | extrakto | Copy any visible text with fzf |
-| `Ctrl-a Space` | thumbs | Copy with quick hints |
-| `Ctrl-a u` | fzf-url | Open URLs with fzf |
+1. Edit on a branch and open a pull request. Most configs are links into this
+   repo, so an edit is live on that machine straight away.
+2. Merge it. Every other machine has it within 10 minutes.
 
----
+Settings for one machine only go in `~/.zshrc.local`, which is never synced and
+loads last, so it wins.
 
-## What's Included
-
-### Shell
-
-- **zsh** with optimized startup
-- **Starship** prompt (Gruvbox theme)
-- **100+ aliases** with reminder system
-- **zoxide** for smart directory jumping
-
-### Development
-
-| Language | Tools |
-|----------|-------|
-| Python | UV, auto-uv-env (auto-activates venv) |
-| Node.js | Standalone pnpm + pnpm runtime-managed Node.js; npm/yarn muscle-memory aliases route to pnpm |
-| Git | Comprehensive aliases (`gs`, `gp`, `gpoh`, `gmo`), `wt` worktree dashboard |
-
-#### Node.js: pnpm-managed runtime
-
-First-principles model:
+## Where things are
 
 ```text
-standalone pnpm installer
-  -> installs pnpm in ~/.local/share/pnpm/bin
-  -> pnpm runtime installs Node
-  -> .zshenv puts ~/.local/share/pnpm/bin first on PATH
+.zshrc  .zshenv       shell
+.config/              rex, ghostty, zed, starship, git, gh, btop
+bin/                  the commands above
+agents/  .claude/     agent settings that can be public
+private/              encrypted files (*.sops)
+docs/                 the details
+Brewfile  setup.sh    Mac install
 ```
 
-This keeps Node reproducible without Homebrew Node, Homebrew pnpm, or nvm. The npm/yarn aliases are only shortcuts for old habits; they run pnpm commands.
+## If you're not me
 
-```bash
-ni                  # pnpm install
-nr build            # pnpm run build
-nd                  # pnpm dev
-pnpm runtime set node lts -g
-```
+Take whatever is useful, but copy the parts you want instead of running
+`setup.sh`: it links my git identity and agent settings and installs all my apps.
 
-See [`docs/NODE_TOOLCHAIN.md`](docs/NODE_TOOLCHAIN.md) for the full mental model, verification commands, and troubleshooting notes.
-
-### CLI Tools
-
-| Instead of | Use |
-|------------|-----|
-| `ls` | `eza` (icons, git status) |
-| `cd` | `zoxide` (frecency-based) |
-| `grep` | `ripgrep` (faster) |
-| `find` | `fd` (intuitive) |
-| `cat` | `bat` (syntax highlighting) |
-
----
-
-## Installation
-
-### Automated (Recommended)
-
-```bash
-git clone https://github.com/ashwch/dotfiles ~/dotfiles
-cd ~/dotfiles
-./setup.sh
-```
-
-The script installs dependencies, creates backups, and symlinks configs.
-
-### Manual
-
-```bash
-# Clone
-git clone https://github.com/ashwch/dotfiles ~/dotfiles
-
-# Install tools
-brew install tmux fzf zoxide eza ripgrep fd bat starship
-brew install ashwch/tap/auto-uv-env ashwch/tap/wt
-
-# Install standalone pnpm and Node.js via pnpm runtime before symlinking .zshrc
-export PNPM_HOME="$HOME/.local/share/pnpm"
-curl -fsSL https://get.pnpm.io/install.sh | env PNPM_VERSION=11.1.3 PNPM_HOME="$PNPM_HOME" SHELL=/bin/zsh sh -
-export PATH="$PNPM_HOME/bin:$PATH"
-pnpm runtime set node lts -g
-
-# Symlink
-ln -sf ~/dotfiles/.zshenv ~/.zshenv
-ln -sf ~/dotfiles/.zshrc ~/.zshrc
-ln -sf ~/dotfiles/.tmux.conf ~/.tmux.conf
-ln -sf ~/dotfiles/.gitconfig ~/.gitconfig
-
-# Config directories
-mkdir -p ~/.config/ghostty
-ln -sf ~/dotfiles/.config/ghostty/config ~/.config/ghostty/config
-ln -sf ~/dotfiles/.config/starship.toml ~/.config/starship.toml
-```
-
----
-
-## File Structure
-
-```
-dotfiles/
-├── .zshrc                  # Shell configuration
-├── .tmux.conf              # tmux configuration
-├── .gitconfig              # Git aliases and settings
-├── bin/
-│   ├── tmux-session        # Smart session launcher
-│   └── code                # VS Code-compatible shim -> zed
-├── .config/
-│   ├── ghostty/config      # Terminal config (Ghostty/cmux)
-│   ├── zed/                # Zed editor configuration
-│   │   ├── settings.json   # Zed editor settings
-│   │   └── keymap.json     # Zed keybindings
-│   └── starship.toml       # Prompt theme
-├── Brewfile                # Dependencies
-└── setup.sh                # One-command install
-```
-
----
-
-## Customization
-
-### Machine-Specific Settings
-
-Create `~/.zshrc.work` — automatically sourced if present (synced encrypted via `bin/private-configs`).
-
-For settings that belong to one machine only (for example a Linux server's `EDITOR`, `BROWSER` or Linux-only aliases), create `~/.zshrc.local`. It is never synced or saved, and `.zshrc` loads it last so it overrides everything above.
-
-### Secrets
-
-Uses SOPS + age for encrypted secrets in `.secrets.yaml`.
-
-```bash
-refresh-secrets  # Rebuild cache
-```
-
-### Keeping every machine in sync
-
-Every machine with a clone (the Mac, the Linux server, any other) pulls `main`
-every 10 minutes and applies it, so a change merged from one machine reaches
-all of them. Make changes on any machine through a pull request as usual.
-
-```bash
-dotfiles-sync install    # once per machine (setup.sh does it on macOS)
-dotfiles-sync status     # the last result
-dotfiles-sync            # sync now
-```
-
-Most configs are symlinks into this repo, so pulling applies them; the agent
-instructions are rebuilt after each pull. It never overwrites local work: it
-skips and says why when the clone is on another branch, has its own commits on
-`main`, or has local edits the update would touch. A new shell prints a warning
-while the last sync has a problem. Encrypted files in `private/` are never
-restored automatically, since a machine may keep its own version: the status
-says when they changed, and `private-configs status` shows the difference.
-
-### Agent instructions
-
-Claude Code, Codex, Antigravity and Pi get the same global instructions on
-every machine, built by `agent-instructions` from the encrypted
-`private/agents.md.sops`, Pi's own `agents/pi.md` and the machine's
-`~/.config/agents/local.md` (not in the repo). `dotfiles-sync` rebuilds them
-after each pull.
-
-```bash
-agent-instructions show > /tmp/agents.md   # edit it, then:
-agent-instructions save /tmp/agents.md     # encrypt, rebuild; commit through a PR
-```
-
-### Guides for agents
-
-`~/guides/` holds guides every agent reads (the writing tone guide, and any
-others). They are stored as one encrypted file, `private/guides.tar.gz.sops`,
-so even their names stay private.
-
-```bash
-guides status   # what differs from the saved copy
-guides save     # after editing a guide; then commit through a pull request
-guides restore  # dotfiles-sync does this when a pull brings new guides
-```
-
-### Private Configs
-
-This repo is public, so configs with host names, work paths or tokens are
-stored only encrypted (same age key) in `private/*.sops`. They are copied, not
-linked: the file in `$HOME` stays the one tools use.
-
-```bash
-private-configs status   # which live files changed since the last save
-private-configs save     # encrypt changed files into private/
-private-configs restore  # new machine: decrypt into $HOME (setup.sh runs this)
-```
-
-The list of files is at the top of `bin/private-configs`. Keep a copy of
-`~/.config/sops/age/keys.txt` in 1Password: without it these can't be decrypted.
-
-`private/xonix/` holds the encrypted runbook and config copies for my remote dev
-server; its [README](private/xonix/README.md) says what is inside and how to read
-it.
-
----
-
-## Troubleshooting
-
-```bash
-# Check startup time
-time zsh -i -c exit
-
-# Verify tools
-command -v tmux fzf zoxide eza wt
-
-# Test session picker
-tmux-session --help
-
-# Test worktree dashboard
-wt --help
-```
-
----
-
-## Requirements
-
-- macOS 12+
-- Ghostty or cmux (recommended) or any terminal
-- Homebrew
-
----
-
-## License
-
-MIT
+[MIT](LICENSE)

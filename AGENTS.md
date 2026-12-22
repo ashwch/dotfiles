@@ -4,11 +4,15 @@
 
 ## Overview
 
-macOS development environment with **Ghostty/cmux** terminal setup. Fast shell startup (~50ms), modern CLI tools, keyboard-driven workflows.
+Development setup shared by a Mac and a Linux server: shell, terminals (Rex, Ghostty/cmux, tmux), coding agents and encrypted private files. `bin/dotfiles-sync` applies `main` on every machine every 10 minutes, so a merged change reaches both systems: keep shared files working on macOS and Linux. `setup.sh` and the Brewfile are for macOS only.
+
+Keep `README.md` a short front page. Details belong in `docs/`: `TERMINALS.md` (shortcuts), `SYNC_AND_PRIVATE_FILES.md` (syncing, encryption, agent instructions) and `NODE_TOOLCHAIN.md`.
 
 ## Architecture
 
-### Terminal (Ghostty / cmux)
+### Terminals
+
+Rex is configured in `.config/rex/init.lua` with the same `Ctrl-a` keys as tmux.
 
 Both Ghostty and cmux (libghostty-based) read the same config (`~/.config/ghostty/config`):
 
