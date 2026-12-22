@@ -17,6 +17,10 @@ It never overwrites local work. It stops and says why when the clone is on
 another branch, has its own commits on `main`, or has edits the update would
 touch. A new shell shows a warning until that is fixed.
 
+Claude Code edits `.claude/settings.json` itself, so local changes to that one
+file don't stop an update: they are kept on top of it. To share them with the
+other machines, commit them through a pull request.
+
 ## Private files
 
 This repo is public, so anything with host names, work paths or tokens is stored
