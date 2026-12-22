@@ -13,11 +13,14 @@ bundle holds without saying anything about the server itself.
 - `RUNBOOK.md`: what the server is, how to get in (and in when the usual way is
   broken), what runs there and why, how the browser, screen, clipboard and
   editor wiring work, monitoring and alerts, the traps found while setting it
-  up, a step-by-step rebuild, and what was still open.
+  up, what to save before wiping it, a step-by-step rebuild, where every secret
+  is kept, and what was still open.
 - `server/`: copies of the server's own config files (shell, SSH, service units,
-  window manager, helper scripts, system settings) at their real paths, plus a
-  snapshot of its firewall rules, services and tool versions.
-- `mac/`: the small helper scripts on my laptop that talk to it.
+  window manager, helper scripts, system settings) at their real paths, a
+  snapshot of its firewall rules, services and tool versions, the scripts that
+  rebuild it, and one that lists work that exists only on the server.
+- `mac/`: the small helper scripts on my laptop that talk to it, and
+  `xonix-capture`, which refreshes the copies above from the live server.
 
 No passwords, tokens or keys are in the bundle. Each secret is named by its
 1Password item instead, and a file that holds a token is copied with the token
@@ -38,10 +41,12 @@ An agent can do the same: point it at this README.
 
 ## Update it
 
-Edit the unpacked folder, then encrypt it back and commit the new
-`xonix.tar.gz.sops` through a pull request:
+Refresh the copies from the server, edit the runbook, then encrypt it back and
+commit the new `xonix.tar.gz.sops` through a pull request:
 
 ```bash
+private/xonix/xonix-bundle unpack ~/xonix
+~/xonix/mac/xonix-capture ~/xonix
 private/xonix/xonix-bundle pack ~/xonix
 ```
 
