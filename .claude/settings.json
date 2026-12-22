@@ -232,7 +232,7 @@
   },
   "statusLine": {
     "type": "command",
-    "command": "python3 /Users/monty/work/diversio/monolith-clickup_optimo_hr_platform-worktree/.claude/status-line.py"
+    "command": "python3 ~/work/diversio/monolith/scripts/claude-status-line.py"
   },
   "enabledPlugins": {
     "pr-review-toolkit@claude-code-plugins": false,
@@ -240,15 +240,16 @@
     "ralph-wiggum@claude-plugins-official": true,
     "swift-lsp@claude-plugins-official": true,
     "session-review-notes@diversiotech": true,
-    "browser-walkthrough-recording@diversiotech": true,
     "crafting-sandboxes@diversiotech": true,
+    "juice@juice-plugins": true,
+    "browser-walkthrough-recording@diversiotech": true,
     "cloud-agent-onboarding@diversiotech": true,
-    "code-review-digest-writer@diversiotech": true,
     "monolith-review-orchestrator@diversiotech": true,
     "monty-code-review@diversiotech": true,
-    "backend-pr-workflow@diversiotech": true,
     "backend-atomic-commit@diversiotech": true,
+    "backend-pr-workflow@diversiotech": true,
     "bruno-api@diversiotech": true,
+    "code-review-digest-writer@diversiotech": true,
     "plan-directory@diversiotech": true,
     "pr-description-writer@diversiotech": true,
     "process-code-review@diversiotech": true,
@@ -257,19 +258,26 @@
     "github-ticket@diversiotech": true,
     "repo-docs@diversiotech": true,
     "visual-explainer@diversiotech": true,
-    "dependabot-remediation@diversiotech": true,
     "backend-release@diversiotech": true,
+    "dependabot-remediation@diversiotech": true,
     "terraform@diversiotech": true,
     "login-cta-attribution-skill@diversiotech": true,
     "frontend@diversiotech": true,
     "agent-session@diversiotech": true,
-    "juice@juice-plugins": true
+    "rex-agents@diversiotech": true,
+    "usability-benchmark@diversiotech": true
   },
   "extraKnownMarketplaces": {
     "juice-plugins": {
       "source": {
         "source": "directory",
         "path": "/Users/monty/.claude/local-plugins/juice"
+      }
+    },
+    "diversiotech": {
+      "source": {
+        "source": "github",
+        "repo": "DiversioTeam/agent-skills-marketplace"
       }
     }
   },
@@ -285,7 +293,7 @@
       "autoCompactWindow": 1000000
     },
     "claude-opus-5-5": {
-      "effortLevel": "medium",
+      "effortLevel": "high",
       "autoCompactWindow": "auto"
     },
     "claude-fable-5-2": {
@@ -309,6 +317,9 @@
     },
     "claude-opus-4-7": {
       "autoCompactWindow": 1000000
+    },
+    "claude-opus-5-6": {
+      "effortLevel": "high"
     }
   },
   "tui": "fullscreen",
