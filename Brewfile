@@ -55,6 +55,7 @@ brew "terragrunt"
 brew "diversioteam/tap/courage-session", trusted: true
 brew "diversioteam/tap/local-ci", pin: true, trusted: true
 brew "diversioteam/tap/rex-agents", trusted: true
+brew "diversioteam/tap/rextop", trusted: true
 brew "diversioteam/tap/site-lens", trusted: true
 
 # --- Linux only ---
