@@ -10,7 +10,8 @@
 # clone then picks them up. Most configs are symlinks into this repo, so pulling
 # applies them. After a pull it also rebuilds the agent instructions. It never
 # overwrites local work: it skips (and says why) when the clone is on another
-# branch, has its own commits on main, or has local edits the pull would touch.
+# branch, has its own commits on main, or has local edits the pull would touch
+# (except Claude Code's settings file, where local edits are kept on top).
 # Encrypted private configs are never restored automatically, because a machine
 # may keep its own version (run `private-configs status` when told they changed).
 # Guides (bin/guides) are the exception: there is one version, so they are restored.
@@ -48,6 +49,37 @@ get_public_url() {
     printf '%s\n' "$url"
 }
 
+# Claude Code writes its settings file itself (plugins, effort levels), so that
+# file often has local edits. Update to origin/main, then put those edits back on
+# top. If both sides changed the same lines, the local file wins.
+# Any other local edit still stops the update. Sets settings_note.
+readonly SETTINGS_FILE=".claude/settings.json"
+settings_note=""
+merge_keeping_settings() {
+    local after="$1" work
+    [[ -f "$SETTINGS_FILE" ]] && ! git diff --quiet -- "$SETTINGS_FILE" || return 1
+    git diff --cached --quiet -- "$SETTINGS_FILE" || return 1
+    work="$(mktemp -d "$STATE_DIR/settings.XXXXXX")" || return 1
+    cp -p "$SETTINGS_FILE" "$work/local" && cp -p "$SETTINGS_FILE" "$STATE_DIR/claude-settings.last.json" \
+        && git show "HEAD:$SETTINGS_FILE" > "$work/base" \
+        && git show "$after:$SETTINGS_FILE" > "$work/new" || { rm -rf "$work"; return 1; }
+    git checkout --quiet -- "$SETTINGS_FILE"
+    if ! git merge --ff-only --quiet "$after" 2>>"$LOG_FILE"; then
+        cp "$work/local" "$SETTINGS_FILE"
+        rm -rf "$work"
+        return 1
+    fi
+    if git merge-file -p "$work/local" "$work/base" "$work/new" > "$work/merged" 2>/dev/null \
+        && python3 -m json.tool "$work/merged" >/dev/null 2>&1; then
+        cp "$work/merged" "$SETTINGS_FILE"
+        settings_note="; kept this machine's Claude settings"
+    else
+        cp "$work/local" "$SETTINGS_FILE"
+        settings_note="; Claude settings changed on both sides, kept this machine's: run git diff $SETTINGS_FILE"
+    fi
+    rm -rf "$work"
+}
+
 sync_now() {
     local lock_dir="$STATE_DIR/lock"
     if ! mkdir "$lock_dir" 2>/dev/null; then
@@ -77,7 +109,7 @@ sync_now() {
             record_status "problem: main has commits that are not on GitHub; push them through a pull request or reset"
             return 1
         fi
-        if ! git merge --ff-only --quiet origin/main 2>>"$LOG_FILE"; then
+        if ! git merge --ff-only --quiet origin/main 2>>"$LOG_FILE" && ! merge_keeping_settings "$after"; then
             record_status "problem: local edits clash with the update; commit or discard them (git status)"
             return 1
         fi
@@ -90,7 +122,7 @@ sync_now() {
         }
     fi
 
-    local notes=""
+    local notes="$settings_note"
     # Guides have one version for every machine, so a new bundle is restored
     # (a guide that differs locally is backed up first).
     if [[ "$before" != "$after" ]] && ! git diff --quiet "$before" "$after" -- private/guides.tar.gz.sops \
