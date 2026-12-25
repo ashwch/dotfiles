@@ -70,3 +70,10 @@ private-configs restore   # new Mac; setup.sh does it
 
 The saved copies are the Mac's. Don't run `save` on a server that has its own
 versions, or they will replace the Mac's.
+
+## Guard against killing other programs
+
+`bin/kill-guard` makes Claude Code refuse shell commands that kill a program's parent, everything found by a name
+search, or the whole login session. The shared Claude settings turn it on. A machine with its own
+`~/.claude/settings.json` needs the same `PreToolUse` entry added once. The rule for all agents is in the shared
+agent instructions.

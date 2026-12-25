@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Refuses shell commands that could stop other people's programs, or the whole login session.
+
+A Claude Code PreToolUse hook for Bash. Exit 2 stops the command and shows the reason to the agent.
+On 2026-12-25 one agent killed the parent of its own leftover `sleep`. The parent was the service that
+runs the whole session, so every agent on that machine stopped.
+
+It catches accidents. It can't stop somebody who tries to get around it.
+"""
+import json
+import re
+import sys
+
+# A command can start a line, follow ; & | ( ` { or stand behind words such as sudo, xargs, then and do.
+START = r"(?:^|[;&|(`{\n]|\$\(|\b(?:sudo|xargs|then|do|else|exec|nohup|command|time)\b(?:\s+-\S+)*)\s*"
+KILL = START + r"(?:/(?:usr/)?bin/)?kill\b(?!-)"
+WHY = {
+    "a parent": (KILL, r"\bppid\b|\$PPID|\bpstree\b|pgrep\s+-P\b.*\bparent\b"),
+    # -1 is every program I own when it stands for a target, and signal 1 when a number follows it.
+    "everything": (START + r"(?:/(?:usr/)?bin/)?kill\s+(?:-(?:s\s+)?[A-Z0-9]+\s+(?:--\s+)?-1(?=\s|$|[;&|)])|(?:--\s+)?-1(?=\s*(?:$|[;&|)\n>]))|(?:-(?:s\s+)?[A-Z0-9]+\s+)?1(?=\s|$|[;&|)]))",),
+    "a name search": (START + r"(?:pkill\b[^;&|\n]*\s-[a-zA-Z]*f|killall\b)",),
+    "a name search ": (KILL + r"[^;&\n]*(?:\$\(|`)\s*(?:pgrep|pidof|ps)\b",),
+    "a name search  ": (r"\b(?:pgrep|pidof)\b[^;&\n]*\|\s*(?:sudo\s+)?xargs\b[^;&|\n]*\bkill\b",),
+    "the session": (r"\bsystemctl\s+(?:--user\s+)?(?:\S+\s+)?(?:exit|kill\s+(?:user@|session-))|\bsystemctl\s+--user\s+(?:start\s+)?exit\.target|\bloginctl\s+(?:terminate|kill)-",),
+}
+
+
+def reason(command):
+    """What the command would stop, or None. Text inside a heredoc is a file's content, not a command."""
+    shell = re.sub(r"<<-?\s*(['\"]?)(\w+)\1.*?\n(.*?)\n\s*\2(?=\n|$)", "<<heredoc", command, flags=re.S)
+    for name, patterns in WHY.items():
+        if all(re.search(pattern, shell, re.S) for pattern in patterns):
+            return name.strip()
+    return None
+
+
+def main():
+    try:
+        command = json.load(sys.stdin).get("tool_input", {}).get("command", "")
+    except (ValueError, AttributeError):
+        return 0
+    found = reason(command) if isinstance(command, str) else None
+    if not found:
+        return 0
+    print(
+        f"Blocked: this kills by way of {found}, which can stop other agents or the whole session. "
+        "Stop only what you started, by the process number you saved (pid=$!), after checking it with "
+        "`ps -o pid,ppid,args -p PID`. A leftover sleep can simply run out. Don't work around this: if it "
+        "is really needed, ask the owner.",
+        file=sys.stderr,
+    )
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
