@@ -66,4 +66,10 @@ export PYTHONTRACEMALLOC=1              # Track Python allocations
 
 # Library path fix needed for WeasyPrint when using UV's
 # isolated Python environment.
-export DYLD_FALLBACK_LIBRARY_PATH="/opt/homebrew/lib:$DYLD_FALLBACK_LIBRARY_PATH"
+export DYLD_FALLBACK_LIBRARY_PATH="/opt/homebrew/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+
+# Avoid zsh NOMATCH aborting non-interactive agent commands when a glob pattern
+# (e.g. `rg --include=*.toml` or optional `*.env` checks) matches nothing.
+if [[ ! -o interactive && -n "${CLAUDECODE:-}${CODEX_SANDBOX:-}${CODEX_CI:-}${ANTIGRAVITY_AGENT:-}${PI_CODING_AGENT_DIR:-}${REX_BLOCK:-}" ]]; then
+  setopt nonomatch
+fi
