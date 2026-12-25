@@ -75,6 +75,12 @@ To rebuild my own server, start from [its encrypted runbook](private/xonix/READM
 | `tmux-session` | Pick or start a tmux session |
 | `wt` | Browse git worktrees |
 
+## Work on a server from a Mac
+
+[`remote-server/`](remote-server/README.md) has small scripts that send files from a
+server to your Mac and share the clipboard between them. They work on their own,
+without the rest of this repository.
+
 ## Install something
 
 Each kind of tool has one way in, the same on every machine: usually `brew install`

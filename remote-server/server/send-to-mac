@@ -1,0 +1,44 @@
+#!/bin/bash
+# Send files or folders from this server to your Mac.
+#
+#   send-to-mac PATH...          queue them; the Mac fetches them within a minute
+#   send-to-mac --open PATH...   also open them now on the device running Rex
+#
+# They wait in ~/outbox until the Mac's fetch-from-server job collects them, so
+# this server never needs a login on the Mac.
+set -euo pipefail
+OUTBOX="${SEND_TO_MAC_OUTBOX:-$HOME/outbox}"
+
+open_now=0
+if [[ "${1:-}" == --open ]]; then open_now=1; shift; fi
+if [[ $# -eq 0 ]]; then
+    echo "usage: send-to-mac [--open] PATH..." >&2
+    exit 1
+fi
+for path in "$@"; do
+    [[ -e "$path" ]] || { echo "no such file or folder: $path" >&2; exit 1; }
+    case "$(basename -- "$path")" in
+        .*|/) echo "can't send '$path': copy it to a name that doesn't start with a dot first" >&2; exit 1 ;;
+    esac
+done
+
+mkdir -p "$OUTBOX/.incoming"
+for path in "$@"; do
+    name="$(basename -- "$path")"
+    stem="$name" extension=""
+    if [[ -f "$path" && "$name" == ?*.* ]]; then stem="${name%.*}" extension=".${name##*.}"; fi
+    target="$OUTBOX/$name" copy_number=2
+    while [[ -e "$target" ]]; do
+        target="$OUTBOX/$stem-$copy_number$extension"
+        copy_number=$((copy_number + 1))
+    done
+    # Copy into a hidden folder first, then move into place, so the Mac never
+    # fetches a half-written file.
+    staging="$(mktemp -d "$OUTBOX/.incoming/XXXXXX")"
+    cp -a -- "$path" "$staging/"
+    mv -- "$staging/$name" "$target"
+    rmdir "$staging"
+    echo "queued $(basename -- "$target")"
+done
+
+if [[ $open_now == 1 ]]; then rex open "$@"; fi

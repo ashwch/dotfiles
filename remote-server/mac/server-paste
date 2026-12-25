@@ -1,0 +1,6 @@
+#!/bin/sh
+# Put this Mac's clipboard on the clipboard of the server's virtual screen, so
+# you can press Ctrl+V in a browser there. Needs xclip on the server.
+SERVER="${SERVER:-devbox}" SCREEN="${SERVER_DISPLAY:-:1}"
+pbpaste | ssh "$SERVER" "DISPLAY=$SCREEN xclip -selection clipboard -i >/dev/null 2>&1" &&
+    echo "Copied to $SERVER. Paste there with Ctrl+V."

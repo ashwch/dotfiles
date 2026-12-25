@@ -1,0 +1,59 @@
+#!/bin/bash
+# Fetch what send-to-mac queued on the server into ~/Downloads/from-server/.
+# launchd runs this every minute. It stays quiet when the server can't be
+# reached or nothing is waiting. A file is removed from the server only after it
+# has fully arrived, and an interrupted copy continues on the next run.
+#
+# Settings: SERVER (an SSH name, default devbox), SERVER_OUTBOX (default outbox,
+# in your home folder there) and FETCH_DIR.
+set -uo pipefail
+SERVER="${SERVER:-devbox}"
+SERVER_OUTBOX="${SERVER_OUTBOX:-outbox}"
+DESTINATION="${FETCH_DIR:-$HOME/Downloads/from-server}"
+STAGING="$DESTINATION/.incoming"
+LOG_FILE="$HOME/Library/Logs/fetch-from-server.log"
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10)
+
+# The rsync that comes with macOS lacks options used here: brew install rsync
+RSYNC="$(brew --prefix 2>/dev/null || echo /opt/homebrew)/bin/rsync"
+[[ -x "$RSYNC" ]] || { echo "fetch-from-server needs: brew install rsync" >&2; exit 1; }
+case "$SERVER_OUTBOX" in *[!A-Za-z0-9._/-]*) echo "SERVER_OUTBOX has unsupported characters" >&2; exit 1 ;; esac
+
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"; }
+
+# Anything waiting? This keeps an idle minute down to one short ssh call.
+waiting="$("${SSH[@]}" "$SERVER" "find $SERVER_OUTBOX -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | head -1" 2>/dev/null)"
+[[ -n "$waiting" ]] || exit 0
+
+mkdir -p "$STAGING"
+if ! "$RSYNC" -a --partial-dir=.rsync-partial --remove-source-files --exclude=/.incoming/ \
+    -e "${SSH[*]}" "$SERVER:$SERVER_OUTBOX/" "$STAGING/" 2>>"$LOG_FILE"; then
+    log "copy interrupted; the rest is tried again on the next run"
+    exit 0
+fi
+# rsync leaves the emptied folders behind on the server.
+"${SSH[@]}" "$SERVER" "find $SERVER_OUTBOX -mindepth 1 -type d -empty ! -path '*/.incoming*' -delete" 2>/dev/null
+
+count=0 first=""
+while IFS= read -r -d '' staged; do
+    name="$(basename -- "$staged")"
+    stem="$name" extension=""
+    if [[ -f "$staged" && "$name" == ?*.* ]]; then stem="${name%.*}" extension=".${name##*.}"; fi
+    target="$DESTINATION/$name" copy_number=2
+    while [[ -e "$target" ]]; do
+        target="$DESTINATION/$stem-$copy_number$extension"
+        copy_number=$((copy_number + 1))
+    done
+    mv -- "$staged" "$target"
+    log "fetched $(basename -- "$target")"
+    [[ $count -gt 0 ]] || first="$(basename -- "$target")"
+    count=$((count + 1))
+done < <(find "$STAGING" -mindepth 1 -maxdepth 1 ! -name '.*' -print0)
+
+if [[ $count -gt 0 ]]; then
+    message="$first"
+    [[ $count -eq 1 ]] || message="$first and $((count - 1)) more"
+    # The file name goes in as an argument, so it can't be run as AppleScript.
+    osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "From the server"' \
+        -e 'end run' -- "$message" >/dev/null 2>&1 || true
+fi

@@ -1,0 +1,7 @@
+#!/bin/sh
+# pbcopy for a server: copies stdin to the clipboard of the device you are
+# typing on. It uses OSC 52, a terminal code that Rex, Ghostty and others support.
+data=$(cat)
+if [ -n "$TMUX" ]; then printf %s "$data" | tmux load-buffer -w -; exit; fi
+encoded=$(printf %s "$data" | base64 | tr -d '\n')
+printf '\033]52;c;%s\a' "$encoded" > /dev/tty
