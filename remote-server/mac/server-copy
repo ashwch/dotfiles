@@ -1,0 +1,8 @@
+#!/bin/bash
+# Put the clipboard of the server's virtual screen on this Mac's clipboard, after
+# you press Ctrl+C in a browser there. Needs xclip on the server.
+set -o pipefail
+SERVER="${SERVER:-devbox}" SCREEN="${SERVER_DISPLAY:-:1}"
+# The x keeps line breaks at the end, and an empty or failed copy changes nothing.
+text="$(ssh "$SERVER" "DISPLAY=$SCREEN xclip -selection clipboard -o" && echo x)" || exit 1
+printf %s "${text%x}" | pbcopy && echo "Copied from $SERVER. Paste here with Cmd+V."
