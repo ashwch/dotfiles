@@ -88,15 +88,20 @@ def find_candidates(
         root = Path(root_str).expanduser()
         if not root.exists() or not root.is_dir():
             continue
+        root_real = Path(os.path.realpath(root))
         for f in root.glob(pattern):
             try:
                 if f.is_symlink() or not f.is_file():
                     continue
+                # Reject any symlinked parent component or symlink escaping root
+                if any(parent.is_symlink() for parent in f.parents if parent != root and root in parent.parents):
+                    continue
                 real = os.path.realpath(f)
+                Path(real).relative_to(root_real)
                 if real in seen_real:
                     continue
                 st = f.stat()
-            except OSError:
+            except (OSError, ValueError):
                 continue
             if st.st_mtime <= effective_cutoff and st.st_size > 0:
                 seen_real.add(real)
@@ -193,7 +198,17 @@ def build_compressed_tar_bundle(
                 if arcname in seen_arcnames:
                     raise RuntimeError(f"Duplicate archive member name: {arcname}")
                 seen_arcnames.add(arcname)
-                tf.add(src, arcname=arcname, recursive=False)
+                try:
+                    fh = open(src, "rb")
+                except OSError as exc:
+                    skipped_errors.append({"path": cand.path, "error": str(exc)})
+                    continue
+                with fh:
+                    try:
+                        ti = tf.gettarinfo(arcname=arcname, fileobj=fh)
+                        tf.addfile(ti, fh)
+                    except OSError as exc:
+                        raise RuntimeError(f"archive aborted mid-member: {cand.path}: {exc}") from exc
                 snapshot.append(cand)
                 manifest_rows.append({"arcname": arcname, "source": cand.path, "bytes": st.st_size, "mtime_ns": st.st_mtime_ns})
             except OSError as exc:
@@ -236,13 +251,12 @@ def build_compressed_tar_bundle(
 
 
 def _unlink_verified_sources(snapshot: list[Candidate], skip_lsof: bool) -> tuple[int, int, int, list[dict]]:
-    opened = set() if skip_lsof else open_paths_via_lsof([c.path for c in snapshot])
     freed = 0
     unlinked = 0
     skipped = 0
     errors: list[dict] = []
     for cand in snapshot:
-        if cand.path in opened:
+        if not skip_lsof and cand.path in open_paths_via_lsof([cand.path]):
             skipped += 1
             continue
         src = Path(cand.path)

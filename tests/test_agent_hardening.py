@@ -251,6 +251,32 @@ class AgentReclaimTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertIsNone(rows[0]["dirty_files"])
 
+    def test_mid_member_tar_write_failure_aborts_and_preserves_all_sources(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src"
+            dst = Path(td) / "archive"
+            a = src / "a.jsonl"
+            b = src / "b.jsonl"
+            self._touch_age(a, 30, b"first\n" * 10)
+            self._touch_age(b, 30, b"second\n" * 10)
+            cands = self.mod.find_candidates([("claude", str(src), "**/*.jsonl")], 14, 24)
+            with mock.patch.object(self.mod.tarfile.TarFile, "addfile", side_effect=[None, OSError("truncated")]):
+                with self.assertRaises(RuntimeError):
+                    self.mod.archive_batch_local(cands, dst, "abort-bundle", skip_lsof=True)
+            self.assertTrue(a.exists())
+            self.assertTrue(b.exists())
+            self.assertEqual(list(dst.glob("*.tar.*")), [])
+
+    def test_symlinked_subdirectory_escaping_root_is_excluded(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src"
+            outside = Path(td) / "outside"
+            src.mkdir()
+            self._touch_age(outside / "secret.jsonl", 30, b"outside")
+            (src / "escape").symlink_to(outside)
+            cands = self.mod.find_candidates([("claude", str(src), "*/*.jsonl")], 14, 24)
+            self.assertEqual(cands, [])
+
 
 class BlindDiffPackTests(unittest.TestCase):
     def setUp(self):
@@ -305,6 +331,28 @@ class BlindDiffPackTests(unittest.TestCase):
             md_blocked = Path(td) / "blocked.md"
             md_blocked.write_text("> - `BLOCKED: b/README.md`\nReviewed a/README.md and b/README.md.", encoding="utf-8")
             self.assertEqual(self.mod.main(["--verify-review", str(m), str(md_blocked)]), 1)
+
+    def test_git_diff_from_subdirectory_exports_nonempty_filtered_diff(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            sub = repo / "scripts"
+            sub.mkdir(parents=True)
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+            (sub / "tool.py").write_text("x = 1\n", encoding="utf-8")
+            (repo / ".env").write_text("SECRET=old\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+            (sub / "tool.py").write_text("x = 2\n", encoding="utf-8")
+            (repo / ".env").write_text("SECRET=new\n", encoding="utf-8")
+            out = Path(td) / "bundle"
+            # Pass subdirectory `sub` (not repo root!) to --git-diff
+            rc = self.mod.main(["--git-diff", str(sub), "HEAD", "--out", str(out)])
+            self.assertEqual(rc, 0)
+            diff_txt = (out / "files" / "CHANGES.diff").read_text(encoding="utf-8")
+            self.assertIn("x = 2", diff_txt)
+            self.assertNotIn("SECRET=new", diff_txt)
 
 
 if __name__ == "__main__":

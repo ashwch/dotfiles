@@ -250,8 +250,17 @@ def verify_review(manifest_json: Path, review_md: Path) -> dict:
 
 def export_filtered_git_diff(repo: Path, rev_range: str, diff_path: Path) -> list[str]:
     """Export git diff while excluding sensitive paths (.env, keys, credentials, etc.)."""
+    top = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+    )
+    if top.returncode != 0:
+        raise RuntimeError(f"not a git repository: {top.stderr.strip()}")
+    repo_root = Path(top.stdout.rstrip("\n"))
+
     names = subprocess.run(
-        ["git", "-C", str(repo), "diff", "--name-only", "-z", "--no-renames", rev_range],
+        ["git", "-C", str(repo_root), "diff", "--name-only", "-z", "--no-renames", rev_range],
         capture_output=True,
     )
     if names.returncode != 0:
@@ -268,11 +277,13 @@ def export_filtered_git_diff(repo: Path, rev_range: str, diff_path: Path) -> lis
         diff_path.write_bytes(b"")
         return skipped
     diff = subprocess.run(
-        ["git", "-C", str(repo), "diff", "--no-ext-diff", "--no-color", rev_range, "--", *safe_paths],
+        ["git", "-C", str(repo_root), "diff", "--no-ext-diff", "--no-color", rev_range, "--", *safe_paths],
         capture_output=True,
     )
     if diff.returncode != 0:
         raise RuntimeError(f"git diff failed: {diff.stderr.decode(errors='replace').strip()}")
+    if not diff.stdout:
+        raise RuntimeError(f"git diff produced empty output for {len(safe_paths)} changed path(s)")
     diff_path.write_bytes(diff.stdout)
     return skipped
 
