@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Package a clean, .git-free review bundle with an explicit file manifest.
+
+Hardened invariants:
+- Excludes `.git` at every path component (both directories AND worktree `.git` regular files)
+  while preserving `.github/` and other ordinary dotfiles.
+- Excludes symlinks (checked before `.resolve()` on both directory and file inputs) and
+  sensitive filenames across both copied files AND `--git-diff` exports.
+- Refuses non-empty `--out` directories, reserves `CHANGES.diff` upfront, and deduplicates
+  case-insensitively (`casefold()`) so macOS staged files can never overwrite each other.
+- `--verify-review` requires boundary-aware citations (full `rel_path` for duplicate basenames)
+  and rejects `BLOCKED:` lines even when wrapped in markdown quotes/lists/code.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+SKIP_DIRS = {".git", "node_modules", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", "dist", "build", ".next"}
+SENSITIVE_NAME_RE = re.compile(
+    r"(^\.env($|\.)|\.env$|^\.envrc$|^\.dev\.vars$|^\.npmrc$|^\.netrc$|"
+    r"\.pem$|\.key$|\.p12$|\.tfvars$|\.tfstate(\.|$)|"
+    r"^id_rsa|^id_ed25519|^id_ecdsa|credentials(\.json)?$|secrets?\.(ya?ml|json)$)",
+    re.I,
+)
+BLOCKED_RE = re.compile(r"^[\s>*`-]*BLOCKED:", re.M)
+
+
+def image_dimensions(path: Path) -> tuple[int, int] | None:
+    """Read PNG, JPEG, GIF, or WEBP (VP8/VP8L/VP8X) pixel dimensions using stdlib only."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(32)
+            if len(head) < 12:
+                return None
+            # PNG (verify IHDR chunk type)
+            if head[:8] == b"\x89PNG\r\n\x1a\n" and len(head) >= 24 and head[12:16] == b"IHDR":
+                w, h = struct.unpack(">II", head[16:24])
+                return w, h
+            # GIF
+            if head[:6] in (b"GIF87a", b"GIF89a"):
+                w, h = struct.unpack("<HH", head[6:10])
+                return w, h
+            # WEBP
+            if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+                chunk = head[12:16]
+                if chunk == b"VP8X" and len(head) >= 30:
+                    w = 1 + int.from_bytes(head[24:27], "little")
+                    h = 1 + int.from_bytes(head[27:30], "little")
+                    return w, h
+                if chunk == b"VP8 " and len(head) >= 30 and head[23:26] == b"\x9d\x01\x2a":
+                    w = struct.unpack("<H", head[26:28])[0] & 0x3FFF
+                    h = struct.unpack("<H", head[28:30])[0] & 0x3FFF
+                    return w, h
+                if chunk == b"VP8L" and len(head) >= 25 and head[20] == 0x2F:
+                    bits = struct.unpack("<I", head[21:25])[0]
+                    w = (bits & 0x3FFF) + 1
+                    h = ((bits >> 14) & 0x3FFF) + 1
+                    return w, h
+            # JPEG (handle standalone RST/TEM/SOI/EOI markers without length fields)
+            if head[:2] == b"\xff\xd8":
+                fh.seek(2)
+                while True:
+                    b = fh.read(1)
+                    if not b:
+                        break
+                    if b != b"\xff":
+                        continue
+                    marker = fh.read(1)
+                    while marker == b"\xff":
+                        marker = fh.read(1)
+                    if not marker:
+                        break
+                    m = marker[0]
+                    if m == 0xD9:  # EOI
+                        break
+                    if m in (0x00, 0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8):
+                        continue
+                    if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                        fh.read(3)
+                        dims = fh.read(4)
+                        if len(dims) == 4:
+                            h, w = struct.unpack(">HH", dims)
+                            return w, h
+                        break
+                    seg_len_b = fh.read(2)
+                    if len(seg_len_b) < 2:
+                        break
+                    seg_len = struct.unpack(">H", seg_len_b)[0]
+                    if seg_len < 2:
+                        break
+                    fh.seek(seg_len - 2, os.SEEK_CUR)
+    except OSError:
+        return None
+    return None
+
+
+def short_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while chunk := fh.read(262144):
+            h.update(chunk)
+    return h.hexdigest()[:12]
+
+
+def is_sensitive_path(path: Path | str) -> bool:
+    parts = Path(path).parts
+    if ".git" in parts or ".aws" in parts:
+        return True
+    return any(bool(SENSITIVE_NAME_RE.search(part)) for part in parts)
+
+
+def collect_files(
+    inputs: list[Path],
+    max_files: int,
+    reserved_rel_casefold: set[str] | None = None,
+) -> tuple[list[tuple[Path, str]], list[str], bool]:
+    collected: list[tuple[Path, str]] = []
+    skipped: list[str] = []
+    truncated = False
+    seen_rel_cf: set[str] = set(reserved_rel_casefold or set())
+    used_root_names_cf: set[str] = set()
+
+    def unique_rel(base_rel: str) -> str:
+        rel = base_rel
+        idx = 2
+        while rel.casefold() in seen_rel_cf:
+            p = Path(base_rel)
+            rel = str(p.with_name(f"{p.stem}_{idx}{p.suffix}"))
+            idx += 1
+        seen_rel_cf.add(rel.casefold())
+        return rel
+
+    def unique_root_name(name: str) -> str:
+        cand = name
+        idx = 2
+        while cand.casefold() in used_root_names_cf:
+            cand = f"{name}_{idx}"
+            idx += 1
+        used_root_names_cf.add(cand.casefold())
+        return cand
+
+    for raw in inputs:
+        if not raw.exists() and not raw.is_symlink():
+            raise FileNotFoundError(f"Input path does not exist: {raw}")
+        if raw.is_symlink():
+            skipped.append(f"{raw} (symlink)")
+            continue
+        if raw.name in SKIP_DIRS or is_sensitive_path(raw.name):
+            skipped.append(f"{raw} (excluded)")
+            continue
+        root_resolved = raw.resolve()
+
+        if raw.is_file():
+            if len(collected) >= max_files:
+                truncated = True
+                skipped.append(f"{raw} (exceeded --max-files={max_files})")
+                break
+            collected.append((root_resolved, unique_rel(raw.name)))
+            continue
+
+        root_prefix = unique_root_name(root_resolved.name)
+        for dirpath, dirnames, filenames in os.walk(root_resolved, followlinks=False):
+            kept_dirs = []
+            for d in sorted(dirnames):
+                dp = Path(dirpath) / d
+                if d in SKIP_DIRS or dp.is_symlink():
+                    skipped.append(f"{dp} (excluded dir)")
+                    continue
+                kept_dirs.append(d)
+            dirnames[:] = kept_dirs
+
+            for fn in sorted(filenames):
+                fp = Path(dirpath) / fn
+                if fp.is_symlink():
+                    skipped.append(f"{fp} (symlink)")
+                    continue
+                if fn == ".git" or is_sensitive_path(fp.relative_to(root_resolved)):
+                    skipped.append(f"{fp} (sensitive/.git)")
+                    continue
+                try:
+                    fp_res = fp.resolve()
+                    rel_inside = fp_res.relative_to(root_resolved)
+                except ValueError:
+                    skipped.append(f"{fp} (escapes root)")
+                    continue
+                if len(collected) >= max_files:
+                    truncated = True
+                    skipped.append(f"truncated at --max-files={max_files}")
+                    collected.sort(key=lambda pair: pair[1].casefold())
+                    return collected, skipped, truncated
+                rel = str(Path(root_prefix) / rel_inside)
+                collected.append((fp_res, unique_rel(rel)))
+
+    collected.sort(key=lambda pair: pair[1].casefold())
+    return collected, skipped, truncated
+
+
+def _boundary_contains(haystack: str, needle: str) -> bool:
+    pat = re.compile(r"(?<![A-Za-z0-9_./-])" + re.escape(needle) + r"(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_])")
+    return bool(pat.search(haystack))
+
+
+def verify_review(manifest_json: Path, review_md: Path) -> dict:
+    manifest = json.loads(manifest_json.read_text(encoding="utf-8"))
+    review_text = review_md.read_text(encoding="utf-8", errors="replace")
+    blocked = bool(BLOCKED_RE.search(review_text))
+    files = manifest.get("files", [])
+    base_counts = Counter(os.path.basename(e["rel_path"]).casefold() for e in files)
+
+    missing = []
+    cited = []
+    for entry in files:
+        rel = entry["rel_path"]
+        base = os.path.basename(rel)
+        staged = entry["staged_path"]
+        if base_counts[base.casefold()] > 1:
+            # Duplicate basename across manifest: require exact rel_path or staged_path citation
+            matched = _boundary_contains(review_text, rel) or _boundary_contains(review_text, staged)
+        else:
+            matched = (
+                _boundary_contains(review_text, rel)
+                or _boundary_contains(review_text, staged)
+                or _boundary_contains(review_text, base)
+            )
+        if matched:
+            cited.append(rel)
+        else:
+            missing.append(rel)
+    valid = (not blocked) and (len(missing) == 0) and len(cited) > 0
+    return {
+        "valid": valid,
+        "blocked": blocked,
+        "total_files": len(files),
+        "cited_count": len(cited),
+        "missing_files": missing,
+    }
+
+
+def export_filtered_git_diff(repo: Path, rev_range: str, diff_path: Path) -> list[str]:
+    """Export git diff while excluding sensitive paths (.env, keys, credentials, etc.)."""
+    names = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--name-only", "-z", "--no-renames", rev_range],
+        capture_output=True,
+    )
+    if names.returncode != 0:
+        raise RuntimeError(f"git diff --name-only failed: {names.stderr.decode(errors='replace').strip()}")
+    changed = [p for p in names.stdout.decode("utf-8", errors="surrogateescape").split("\x00") if p]
+    safe_paths = []
+    skipped = []
+    for p in changed:
+        if is_sensitive_path(p):
+            skipped.append(f"diff:{p} (sensitive)")
+        else:
+            safe_paths.append(p)
+    if not safe_paths:
+        diff_path.write_bytes(b"")
+        return skipped
+    diff = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--no-ext-diff", "--no-color", rev_range, "--", *safe_paths],
+        capture_output=True,
+    )
+    if diff.returncode != 0:
+        raise RuntimeError(f"git diff failed: {diff.stderr.decode(errors='replace').strip()}")
+    diff_path.write_bytes(diff.stdout)
+    return skipped
+
+
+def _format_md_path(path_str: str) -> str:
+    if "\n" in path_str or "\r" in path_str or "`" in path_str:
+        return json.dumps(path_str)
+    return f"`{path_str}`"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Stage a clean, .git-free review bundle with explicit file manifest.")
+    parser.add_argument("--input", "-i", action="append", default=[], help="File or directory to include (repeatable).")
+    parser.add_argument("--git-diff", nargs=2, metavar=("REPO", "RANGE"), help="Also export sensitive-filtered `git -C REPO diff RANGE` into CHANGES.diff.")
+    parser.add_argument("--out", "-o", default="", help="Output directory (must be new or empty; defaults to a fresh temp directory).")
+    parser.add_argument("--max-files", type=int, default=200, help="Maximum files to stage (default: 200).")
+    parser.add_argument("--verify-review", nargs=2, metavar=("MANIFEST_JSON", "REVIEW_MD"), help="Verify that a reviewer cited every manifest file.")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    args = parser.parse_args(argv)
+
+    if args.verify_review:
+        m_path, r_path = Path(args.verify_review[0]), Path(args.verify_review[1])
+        if not m_path.exists() or not r_path.exists():
+            print("Error: manifest or review file does not exist", file=sys.stderr)
+            return 2
+        res = verify_review(m_path, r_path)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(f"valid={res['valid']} blocked={res['blocked']} cited={res['cited_count']}/{res['total_files']} missing={res['missing_files']}")
+        return 0 if res["valid"] else 1
+
+    if not args.input and not args.git_diff:
+        print("Error: pass at least one --input path or --git-diff REPO RANGE", file=sys.stderr)
+        return 2
+
+    if args.out:
+        out_dir = Path(args.out).expanduser().resolve()
+        if out_dir.exists() and any(out_dir.iterdir()):
+            print(f"Error: --out directory is not empty: {out_dir}", file=sys.stderr)
+            return 2
+        out_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        out_dir = Path(tempfile.mkdtemp(prefix="blind-diff-pack-")).resolve()
+
+    files_dir = out_dir / "files"
+    files_dir.mkdir(exist_ok=True)
+
+    staged_entries = []
+    skipped: list[str] = []
+    truncated = False
+    reserved = {"changes.diff"} if args.git_diff else set()
+
+    if args.input:
+        try:
+            collected, skipped, truncated = collect_files(
+                [Path(p).expanduser() for p in args.input],
+                args.max_files,
+                reserved_rel_casefold=reserved,
+            )
+        except FileNotFoundError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        for src, rel in collected:
+            dst = files_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            dims = image_dimensions(dst)
+            staged_entries.append(
+                {
+                    "rel_path": rel,
+                    "staged_path": str(dst),
+                    "bytes": dst.stat().st_size,
+                    "dimensions": f"{dims[0]}x{dims[1]}" if dims else None,
+                    "sha256_12": short_sha256(dst),
+                }
+            )
+
+    if args.git_diff:
+        repo, rev_range = args.git_diff
+        diff_path = files_dir / "CHANGES.diff"
+        try:
+            diff_skipped = export_filtered_git_diff(Path(repo).expanduser(), rev_range, diff_path)
+            skipped.extend(diff_skipped)
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        staged_entries.append(
+            {
+                "rel_path": "CHANGES.diff",
+                "staged_path": str(diff_path),
+                "bytes": diff_path.stat().st_size,
+                "dimensions": None,
+                "sha256_12": short_sha256(diff_path),
+            }
+        )
+
+    if not staged_entries:
+        print("Error: zero eligible files staged (all skipped or empty)", file=sys.stderr)
+        return 2
+
+    manifest_data = {
+        "bundle_dir": str(out_dir),
+        "file_count": len(staged_entries),
+        "truncated": truncated,
+        "skipped": skipped,
+        "files": staged_entries,
+    }
+    manifest_json = out_dir / "manifest.json"
+    manifest_json.write_text(json.dumps(manifest_data, indent=2) + "\n", encoding="utf-8")
+
+    md_lines = [
+        "# Review Manifest",
+        "",
+        "Read-only review bundle (`.git`-free). Open ONLY the files listed below with your file reader.",
+        "",
+        "## Rules",
+        "- Do NOT guess filenames or run shell commands.",
+        "- If a listed file fails to open, do NOT retry guessed names; after 2 failures stop and reply `BLOCKED: <path>`.",
+        "- For every file you review, quote one visible line/label/identifier from it as proof-of-sight.",
+        "",
+        "## Files",
+    ]
+    for e in staged_entries:
+        extra = f" ({e['dimensions']})" if e["dimensions"] else ""
+        md_lines.append(f"- {_format_md_path(e['staged_path'])} — {e['bytes']} bytes{extra}")
+    if skipped:
+        md_lines.extend(["", "## Skipped", *[f"- {_format_md_path(s)}" for s in skipped[:30]]])
+    manifest_md = out_dir / "MANIFEST.md"
+    manifest_md.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "bundle_dir": str(out_dir),
+                    "manifest_md": str(manifest_md),
+                    "manifest_json": str(manifest_json),
+                    "file_count": len(staged_entries),
+                    "truncated": truncated,
+                    "skipped_count": len(skipped),
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(str(out_dir))
+    return 3 if truncated else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

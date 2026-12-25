@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+"""Safe, streaming disk reclamation for local AI coding agent transcripts, logs, and worktree audits.
+
+Hardened invariants:
+- Sets `umask(0o077)` locally and remotely so archived private transcripts stay `0600`/`0700`.
+- Dry-run by default; requires `--apply` to archive, unlink, or truncate anything.
+- Never touches files modified within `--min-age-hours` (default 24h), symlinks, or open files.
+- Open-file protection fails closed if `lsof` is unavailable (unless `--skip-lsof` is explicit),
+  parses `lsof -Fn` stdout regardless of exit code, compares canonical realpaths, and re-checks
+  immediately before unlinking.
+- Streams tar directly into `zstd` or `gzip` (no uncompressed temp tar doubling disk usage),
+  generates collision-proof unique archive names (UUID suffix, no-clobber), verifies end-to-end
+  SHA-256 + decompression integrity at destination, and checks `(st_dev, st_ino, st_mtime_ns, st_size)`
+  before unlinking each verified source.
+- `~/.codex/sessions` is opt-in (`--include-codex`) rather than archived by default.
+- Worktree reporting is strictly read-only; broken git dirs are reported as `unknown`, never `clean`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import uuid
+from dataclasses import dataclass, asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable
+
+DEFAULT_SOURCES = [
+    ("claude", "~/.claude/projects", "**/*.jsonl"),
+    ("agy", "~/.gemini/antigravity-cli/brain", "*/.system_generated/logs/*.jsonl"),
+    ("pi", "~/.pi/agent/sessions", "**/*.jsonl"),
+]
+
+CODEX_SOURCE = ("codex", "~/.codex/sessions", "**/*.jsonl")
+
+DEFAULT_LOGS = [
+    "~/.local/share/claude-alert/ruff-hook.log",
+]
+
+HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$")
+
+
+@dataclass
+class Candidate:
+    harness: str
+    path: str
+    rel_path: str
+    size_bytes: int
+    mtime_ns: int
+    dev: int
+    ino: int
+    age_days: float
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def find_candidates(
+    sources: Iterable[tuple[str, str, str]],
+    older_than_days: float,
+    min_age_hours: float,
+    now: float | None = None,
+) -> list[Candidate]:
+    now = now if now is not None else time.time()
+    cutoff = now - older_than_days * 86400.0
+    guard = now - max(min_age_hours, 0.0) * 3600.0
+    effective_cutoff = min(cutoff, guard)
+    found: list[Candidate] = []
+    seen_real: set[str] = set()
+    for harness, root_str, pattern in sources:
+        root = Path(root_str).expanduser()
+        if not root.exists() or not root.is_dir():
+            continue
+        for f in root.glob(pattern):
+            try:
+                if f.is_symlink() or not f.is_file():
+                    continue
+                real = os.path.realpath(f)
+                if real in seen_real:
+                    continue
+                st = f.stat()
+            except OSError:
+                continue
+            if st.st_mtime <= effective_cutoff and st.st_size > 0:
+                seen_real.add(real)
+                found.append(
+                    Candidate(
+                        harness=harness,
+                        path=real,
+                        rel_path=str(f.relative_to(root)),
+                        size_bytes=st.st_size,
+                        mtime_ns=st.st_mtime_ns,
+                        dev=st.st_dev,
+                        ino=st.st_ino,
+                        age_days=round((now - st.st_mtime) / 86400.0, 1),
+                    )
+                )
+    found.sort(key=lambda c: (-c.size_bytes, c.path))
+    return found
+
+
+def open_paths_via_lsof(paths: list[str]) -> set[str]:
+    """Return canonical realpaths currently open by any process.
+
+    Fails closed (raises RuntimeError) if `lsof` is unavailable. Parses stdout even
+    when `lsof` exits 1 (which occurs whenever any path in the chunk is NOT open).
+    """
+    if not paths:
+        return set()
+    lsof = shutil.which("lsof")
+    if not lsof:
+        raise RuntimeError("lsof is required to verify no transcript is open (pass --skip-lsof to override)")
+    opened: set[str] = set()
+    for i in range(0, len(paths), 200):
+        chunk = paths[i : i + 200]
+        res = subprocess.run([lsof, "-Fn", "--", *chunk], capture_output=True, text=True)
+        # lsof exits 0 (all open) or 1 (some/none open) while still writing open matches to stdout
+        if res.returncode not in (0, 1):
+            raise RuntimeError(f"lsof failed unexpectedly (rc={res.returncode}): {res.stderr.strip()}")
+        for line in res.stdout.splitlines():
+            if line.startswith("n") and len(line) > 1:
+                opened.add(os.path.realpath(line[1:]))
+    return opened
+
+
+def parse_archive_target(target: str) -> tuple[str | None, str]:
+    """Return `(ssh_host_or_None, dest_path)` with strict validation against injection."""
+    if not target or not target.strip():
+        raise ValueError("Archive target cannot be empty")
+    if ":" in target and not target.startswith(("/", ".", "~")):
+        host, remote_path = target.split(":", 1)
+        if not host or not remote_path or remote_path == "~":
+            raise ValueError(f"Invalid remote target {target!r}: expected host:remote_dir (e.g. xonix:~/archives/mac)")
+        if host.startswith("-") or not HOST_RE.match(host):
+            raise ValueError(f"Invalid SSH host {host!r}")
+        if "\n" in remote_path or "\r" in remote_path or "\x00" in remote_path:
+            raise ValueError("Remote path contains illegal control characters")
+        return host, remote_path
+    return None, str(Path(target).expanduser())
+
+
+def _remote_supports_zstd(host: str) -> bool:
+    r = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "--", host, "command -v zstd >/dev/null 2>&1"],
+        capture_output=True,
+        text=True,
+    )
+    return r.returncode == 0
+
+
+def build_compressed_tar_bundle(
+    candidates: list[Candidate],
+    tmp_dir: Path,
+    bundle_stem: str,
+    allow_zstd: bool = True,
+) -> tuple[Path, list[Candidate], str, list[dict]]:
+    """Stream tar directly into zstd (if allowed and present) or gzip with unique arcnames."""
+    snapshot: list[Candidate] = []
+    skipped_errors: list[dict] = []
+    manifest_rows = []
+    seen_arcnames: set[str] = set()
+    use_zstd = allow_zstd and bool(shutil.which("zstd"))
+    fmt = "zst" if use_zstd else "gz"
+    out_path = tmp_dir / f"{bundle_stem}.tar.{fmt}"
+
+    def add_members(tf: tarfile.TarFile) -> None:
+        for cand in candidates:
+            src = Path(cand.path)
+            try:
+                if src.is_symlink() or not src.is_file():
+                    continue
+                st = src.stat()
+                if (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size) != (cand.dev, cand.ino, cand.mtime_ns, cand.size_bytes):
+                    continue
+                arcname = f"{cand.harness}/{cand.path.lstrip('/')}"
+                if arcname in seen_arcnames:
+                    raise RuntimeError(f"Duplicate archive member name: {arcname}")
+                seen_arcnames.add(arcname)
+                tf.add(src, arcname=arcname, recursive=False)
+                snapshot.append(cand)
+                manifest_rows.append({"arcname": arcname, "source": cand.path, "bytes": st.st_size, "mtime_ns": st.st_mtime_ns})
+            except OSError as exc:
+                skipped_errors.append({"path": cand.path, "error": str(exc)})
+
+        if not snapshot:
+            raise RuntimeError("No unchanged eligible files to archive")
+
+        manifest_file = tmp_dir / "ARCHIVE_MANIFEST.json"
+        manifest_file.write_text(
+            json.dumps({"created_at": datetime.now(timezone.utc).isoformat(), "files": manifest_rows}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        tf.add(manifest_file, arcname="ARCHIVE_MANIFEST.json", recursive=False)
+
+    if use_zstd:
+        zstd_bin = shutil.which("zstd")
+        assert zstd_bin is not None
+        with subprocess.Popen(
+            [zstd_bin, "-q", "-3", "-T0", "-o", str(out_path)],
+            stdin=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as proc:
+            assert proc.stdin is not None
+            try:
+                with tarfile.open(fileobj=proc.stdin, mode="w|") as tf:
+                    add_members(tf)
+            finally:
+                proc.stdin.close()
+            stderr = proc.stderr.read().decode(errors="replace") if proc.stderr else ""
+            rc = proc.wait()
+        if rc != 0:
+            out_path.unlink(missing_ok=True)
+            raise RuntimeError(f"zstd compression failed (rc={rc}): {stderr.strip()}")
+        return out_path, snapshot, fmt, skipped_errors
+
+    with tarfile.open(out_path, mode="w:gz", compresslevel=6) as tf:
+        add_members(tf)
+    return out_path, snapshot, fmt, skipped_errors
+
+
+def _unlink_verified_sources(snapshot: list[Candidate], skip_lsof: bool) -> tuple[int, int, int, list[dict]]:
+    opened = set() if skip_lsof else open_paths_via_lsof([c.path for c in snapshot])
+    freed = 0
+    unlinked = 0
+    skipped = 0
+    errors: list[dict] = []
+    for cand in snapshot:
+        if cand.path in opened:
+            skipped += 1
+            continue
+        src = Path(cand.path)
+        try:
+            if src.is_symlink():
+                skipped += 1
+                continue
+            st_now = src.stat()
+            if (st_now.st_dev, st_now.st_ino, st_now.st_mtime_ns, st_now.st_size) != (cand.dev, cand.ino, cand.mtime_ns, cand.size_bytes):
+                skipped += 1
+                continue
+            src.unlink()
+            freed += cand.size_bytes
+            unlinked += 1
+        except OSError as exc:
+            errors.append({"path": cand.path, "error": str(exc)})
+    return freed, unlinked, skipped, errors
+
+
+def archive_batch_local(candidates: list[Candidate], dest_root: Path, bundle_stem: str, skip_lsof: bool = False) -> dict:
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle, snapshot, fmt, read_errors = build_compressed_tar_bundle(candidates, Path(tmp), bundle_stem, allow_zstd=True)
+        local_hash = sha256_file(bundle)
+        dest_root.mkdir(parents=True, exist_ok=True)
+        final_dst = dest_root / bundle.name
+        if final_dst.exists():
+            raise RuntimeError(f"Refusing to overwrite existing archive: {final_dst}")
+        part_dst = dest_root / f"{bundle.name}.{uuid.uuid4().hex[:6]}.part"
+        # Create .part exclusively with 0600 permissions
+        fd = os.open(part_dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as fout, open(bundle, "rb") as fin:
+                shutil.copyfileobj(fin, fout, length=1024 * 1024)
+        except Exception:
+            part_dst.unlink(missing_ok=True)
+            raise
+
+        dest_hash = sha256_file(part_dst)
+        if dest_hash != local_hash:
+            part_dst.unlink(missing_ok=True)
+            raise RuntimeError(f"SHA-256 mismatch at destination ({dest_hash} != {local_hash})")
+
+        # Full stream integrity check before committing
+        if fmt == "zst":
+            t = subprocess.run([shutil.which("zstd"), "-t", "-q", str(part_dst)], capture_output=True, text=True)
+            if t.returncode != 0:
+                part_dst.unlink(missing_ok=True)
+                raise RuntimeError(f"Destination zstd integrity check failed: {t.stderr.strip()}")
+        else:
+            t = subprocess.run(["gzip", "-t", str(part_dst)], capture_output=True, text=True)
+            if t.returncode != 0:
+                part_dst.unlink(missing_ok=True)
+                raise RuntimeError(f"Destination gzip integrity check failed: {t.stderr.strip()}")
+
+        # Atomic no-clobber link + unlink (refuses to overwrite existing committed archive)
+        try:
+            os.link(part_dst, final_dst)
+        finally:
+            part_dst.unlink(missing_ok=True)
+
+    freed, unlinked, skipped, unlink_errors = _unlink_verified_sources(snapshot, skip_lsof=skip_lsof)
+    return {
+        "archived_to": str(final_dst),
+        "archive_bytes": final_dst.stat().st_size,
+        "sha256": local_hash,
+        "unlinked_count": unlinked,
+        "skipped_modified_or_open": skipped,
+        "bytes_freed": freed,
+        "file_errors": read_errors + unlink_errors,
+    }
+
+
+def archive_batch_ssh(candidates: list[Candidate], host: str, remote_root: str, bundle_stem: str, skip_lsof: bool = False) -> dict:
+    remote_zstd = _remote_supports_zstd(host)
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle, snapshot, fmt, read_errors = build_compressed_tar_bundle(candidates, Path(tmp), bundle_stem, allow_zstd=remote_zstd)
+        local_hash = sha256_file(bundle)
+        archive_bytes = bundle.stat().st_size
+
+        # Safe remote shell path expressions with shlex.quote (handling leading `~/` separately).
+        if remote_root.startswith("~/"):
+            dir_expr = '"$HOME"/' + shlex.quote(remote_root[2:])
+        else:
+            dir_expr = shlex.quote(remote_root)
+        name_q = shlex.quote(bundle.name)
+        part_q = shlex.quote(f"{bundle.name}.{uuid.uuid4().hex[:6]}.part")
+        hash_q = shlex.quote(local_hash)
+        test_cmd = 'zstd -t -q "$PART"' if fmt == "zst" else 'gzip -t "$PART"'
+
+        script = (
+            f'set -e; umask 077; '
+            f'DIR={dir_expr}; FINAL="$DIR/"{name_q}; PART="$DIR/"{part_q}; '
+            f'mkdir -p "$DIR"; '
+            f'if [ -e "$FINAL" ]; then echo "ARCHIVE_EXISTS" >&2; exit 5; fi; '
+            f'cat > "$PART"; '
+            f'if command -v sha256sum >/dev/null 2>&1; then H=$(sha256sum "$PART" | awk \'{{print $1}}\'); '
+            f'else H=$(shasum -a 256 "$PART" | awk \'{{print $1}}\'); fi; '
+            f'if [ "$H" != {hash_q} ]; then rm -f "$PART"; echo "HASH_MISMATCH:$H" >&2; exit 3; fi; '
+            f'if ! {test_cmd}; then rm -f "$PART"; echo "INTEGRITY_FAILED" >&2; exit 4; fi; '
+            f'ln "$PART" "$FINAL" && rm -f "$PART"'
+        )
+        with open(bundle, "rb") as fin:
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "--", host, script], stdin=fin, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"Remote archive/verify failed (rc={r.returncode}): {r.stderr.strip()}")
+
+    freed, unlinked, skipped, unlink_errors = _unlink_verified_sources(snapshot, skip_lsof=skip_lsof)
+    return {
+        "archived_to": f"{host}:{remote_root.rstrip('/')}/{bundle.name}",
+        "archive_bytes": archive_bytes,
+        "sha256": local_hash,
+        "unlinked_count": unlinked,
+        "skipped_modified_or_open": skipped,
+        "bytes_freed": freed,
+        "file_errors": read_errors + unlink_errors,
+    }
+
+
+def truncate_oversized_logs(log_paths: Iterable[str], max_bytes: int, apply: bool) -> list[dict]:
+    results = []
+    for lp in log_paths:
+        p = Path(lp).expanduser()
+        if not p.exists() or not p.is_file() or p.is_symlink():
+            continue
+        size = p.stat().st_size
+        if size <= max_bytes:
+            continue
+        if apply:
+            with open(p, "w") as fh:
+                fh.truncate(0)
+            results.append({"path": str(p), "status": "truncated", "bytes_freed": size})
+        else:
+            results.append({"path": str(p), "status": "would_truncate", "bytes_reclaimable": size})
+    return results
+
+
+def report_worktrees(parent_dir: Path, prefix: str = "monolith-") -> list[dict]:
+    if not parent_dir.exists():
+        return []
+    rows = []
+    for p in sorted(parent_dir.glob(f"{prefix}*")):
+        if not p.is_dir():
+            continue
+        st = subprocess.run(["git", "--no-optional-locks", "-C", str(p), "status", "-sb"], capture_output=True, text=True)
+        if st.returncode != 0:
+            rows.append({"name": p.name, "path": str(p), "branch": "unknown", "dirty_files": None})
+            continue
+        lines = st.stdout.strip().splitlines()
+        head = lines[0] if lines else "unknown"
+        dirty = max(0, len(lines) - 1)
+        rows.append({"name": p.name, "path": str(p), "branch": head, "dirty_files": dirty})
+    return rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description="Archive old agent transcripts safely in one verified bundle and report disk reclaim targets.")
+    parser.add_argument("--days", type=float, default=14.0, help="Archive closed transcripts older than N days (default: 14).")
+    parser.add_argument("--min-age-hours", type=float, default=24.0, help="Hard safety floor: never touch files newer than N hours (default: 24).")
+    parser.add_argument("--archive-to", default="", help="Archive destination: local path or ssh-host:remote-dir (e.g. xonix:~/archives/agent-transcripts/mac).")
+    parser.add_argument("--apply", action="store_true", help="Actually archive/unlink files and truncate oversized logs. Without this, dry-run only.")
+    parser.add_argument("--max-files", type=int, default=0, help="Optional cap on number of files archived per run (0 = unlimited).")
+    parser.add_argument("--include-codex", action="store_true", help="Include ~/.codex/sessions (excluded by default).")
+    parser.add_argument("--truncate-logs", action="store_true", help="Truncate oversized hook logs (>5 MiB).")
+    parser.add_argument("--log-max-bytes", type=int, default=5 * 1024 * 1024, help="Log truncation threshold in bytes (default: 5 MiB).")
+    parser.add_argument("--report-worktrees", default="", help="Parent directory to audit monolith-* worktrees (read-only).")
+    parser.add_argument("--source", action="append", default=[], help="Custom source as harness:root:glob (overrides defaults when provided).")
+    parser.add_argument("--skip-lsof", action="store_true", help="Skip lsof open-file check (only for tests or environments without lsof).")
+    parser.add_argument("--json", action="store_true", help="Emit structured JSON summary.")
+    args = parser.parse_args(argv)
+
+    if args.days < 0 or args.min_age_hours < 0:
+        print("Error: --days and --min-age-hours must be >= 0", file=sys.stderr)
+        return 2
+
+    sources = []
+    if args.source:
+        for spec in args.source:
+            parts = spec.split(":", 2)
+            if len(parts) != 3:
+                print(f"Error: invalid --source {spec!r}, expected harness:root:glob", file=sys.stderr)
+                return 2
+            sources.append((parts[0], parts[1], parts[2]))
+    else:
+        sources = list(DEFAULT_SOURCES)
+        if args.include_codex:
+            sources.append(CODEX_SOURCE)
+
+    cands = find_candidates(sources, args.days, args.min_age_hours)
+    if args.max_files > 0:
+        cands = cands[: args.max_files]
+
+    batch_result = None
+    errors = []
+    total_candidate_bytes = sum(c.size_bytes for c in cands)
+    total_freed = 0
+
+    if args.apply and cands:
+        if not args.archive_to:
+            print("Error: --apply with transcript candidates requires --archive-to <local-dir|host:remote-dir>", file=sys.stderr)
+            return 2
+        try:
+            host, dest = parse_archive_target(args.archive_to)
+            if not args.skip_lsof:
+                opened = open_paths_via_lsof([c.path for c in cands])
+                cands = [c for c in cands if c.path not in opened]
+            if cands:
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                safe_host = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in socket.gethostname())
+                stem = f"agent-transcripts-{safe_host}-{stamp}-{uuid.uuid4().hex[:8]}"
+                if host:
+                    batch_result = archive_batch_ssh(cands, host, dest, stem, skip_lsof=args.skip_lsof)
+                else:
+                    batch_result = archive_batch_local(cands, Path(dest), stem, skip_lsof=args.skip_lsof)
+                total_freed += batch_result["bytes_freed"]
+                errors.extend(batch_result.get("file_errors", []))
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:
+            errors.append({"error": str(exc)})
+
+    log_results = truncate_oversized_logs(DEFAULT_LOGS, args.log_max_bytes, args.apply) if args.truncate_logs else []
+    total_freed += sum(r.get("bytes_freed", 0) for r in log_results)
+    worktrees = report_worktrees(Path(args.report_worktrees).expanduser()) if args.report_worktrees else []
+
+    summary = {
+        "hostname": socket.gethostname(),
+        "mode": "apply" if args.apply else "dry_run",
+        "older_than_days": args.days,
+        "min_age_hours": args.min_age_hours,
+        "candidate_count": len(cands),
+        "candidate_mb": round(total_candidate_bytes / (1024 * 1024), 2),
+        "archive": batch_result,
+        "freed_mb": round(total_freed / (1024 * 1024), 2),
+        "errors": errors,
+        "logs": log_results,
+        "worktrees_audited": len(worktrees),
+        "worktrees": worktrees,
+        "top_candidates": [asdict(c) for c in cands[:15]],
+    }
+
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print(f"[agent-reclaim] mode={summary['mode']} candidates={summary['candidate_count']} ({summary['candidate_mb']} MB)")
+        if batch_result:
+            print(
+                f"  archived={batch_result['unlinked_count']} files -> {batch_result['archived_to']} "
+                f"({round(batch_result['archive_bytes']/(1024*1024), 2)} MB compressed, freed {summary['freed_mb']} MB, sha256={batch_result['sha256'][:12]})"
+            )
+        for e in errors:
+            print(f"  ERROR: {e.get('error', e)}", file=sys.stderr)
+        for lr in log_results:
+            print(f"  log: {lr}")
+        if worktrees:
+            clean = [w for w in worktrees if w["dirty_files"] == 0]
+            dirty = [w for w in worktrees if w["dirty_files"] and w["dirty_files"] > 0]
+            unknown = [w for w in worktrees if w["dirty_files"] is None]
+            print(f"  worktrees: {len(worktrees)} total ({len(clean)} clean, {len(dirty)} dirty, {len(unknown)} unknown — inspect before dev-center delete)")
+
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
