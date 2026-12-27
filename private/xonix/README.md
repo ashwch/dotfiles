@@ -21,6 +21,8 @@ bundle holds without saying anything about the server itself.
   rebuild it, and one that lists work that exists only on the server.
 - `mac/`: the small helper scripts on my laptop that talk to it, and
   `xonix-capture`, which refreshes the copies above from the live server.
+- `pc/`: copies of the settings of my home PC. The runbook also says how the
+  laptop, the server and the PC reach each other, and how to undo that.
 
 No passwords, tokens or keys are in the bundle. Each secret is named by its
 1Password item instead, and a file that holds a token is copied with the token
