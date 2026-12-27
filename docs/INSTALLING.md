@@ -35,7 +35,7 @@ works, ask first and add the exception below.
 
 ## Tools outside Homebrew
 
-- **uv:** `poetry`, `pre-commit`, `pyright`, `ruff` (Mac)
+- **uv:** `poetry`, `pre-commit`, `pyright`, `ruff` (Mac), `pebble-tool` (xonix)
 - **pnpm:** `@earendil-works/pi-coding-agent` (both), `vercel` (Mac)
 - **cargo:** `tauri-cli`, `wasm-bindgen-cli` (Mac)
 
