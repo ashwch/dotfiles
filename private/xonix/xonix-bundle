@@ -3,7 +3,7 @@
 #
 #   xonix-bundle show        print RUNBOOK.md
 #   xonix-bundle unpack DIR  decrypt and unpack everything into DIR (created, mode 700)
-#   xonix-bundle pack DIR    pack DIR (RUNBOOK.md, server/, mac/) and encrypt it back
+#   xonix-bundle pack DIR    pack DIR (RUNBOOK.md, server/, mac/, pc/) and encrypt it back
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOTFILES_DIR="$(cd "$HERE/../.." && pwd)"
@@ -34,7 +34,9 @@ case "${1:-}" in
         fi
         tmp="$(mktemp)"
         trap 'rm -f "$tmp" "$BUNDLE.tmp"' EXIT
-        (cd "$dir" && COPYFILE_DISABLE=1 tar czf "$tmp" RUNBOOK.md server mac)
+        parts=(RUNBOOK.md server mac)
+        if [[ -d "$dir/pc" ]]; then parts+=(pc); fi
+        (cd "$dir" && COPYFILE_DISABLE=1 tar czf "$tmp" "${parts[@]}")
         sops "${SOPS_ARGS[@]}" --encrypt --filename-override "$BUNDLE" \
             --input-type binary --output-type json "$tmp" > "$BUNDLE.tmp"
         mv "$BUNDLE.tmp" "$BUNDLE"
