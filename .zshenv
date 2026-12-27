@@ -62,7 +62,9 @@ path+=(
 export PYTHONFAULTHANDLER=1             # Show Python fault tracebacks
 export RQ_WORKER_CLASS=rq.SimpleWorker   # Default RQ worker class
 export CRYPTOGRAPHY_OPENSSL_NO_LEGACY=1 # Disable legacy OpenSSL
-export PYTHONTRACEMALLOC=1              # Track Python allocations
+# PYTHONTRACEMALLOC is not set here on purpose: it records every allocation and
+# makes every Python process started from any zsh 3 to 10 times slower (a test
+# run took 12:44 instead of 3:02). For one command: PYTHONTRACEMALLOC=1 python ...
 
 # Library path fix needed for WeasyPrint when using UV's
 # isolated Python environment.
