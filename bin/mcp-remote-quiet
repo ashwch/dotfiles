@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -45,13 +46,25 @@ def signed_in(url: str) -> bool:
     return bool(tokens.get("access_token")) and (not expires or expires / 1000 > time.time() + 60)
 
 
+def no_open_folder() -> Path:
+    folder = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "mcp-remote-quiet"
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        (folder / "open").symlink_to(shutil.which("true") or "/usr/bin/true")
+    except FileExistsError:
+        pass
+    return folder
+
+
 def connect(url: str) -> int:
     if not signed_in(url):
         print(f"mcp-remote-quiet: not signed in to {url}, so this server is off for now. Agents: carry on without it "
               f"and don't start a sign-in. Owner: run `mcp-remote-quiet login {url}` once.", file=sys.stderr)
         return 1
-    # If the server ended the sign-in, mcp-remote tries to open a page. BROWSER=true sends it nowhere.
-    os.execvpe("npx", ["npx", "-y", PACKAGE, url], {**os.environ, "BROWSER": "true"})
+    # If the server ended the sign-in, mcp-remote still tries to open a page. Linux asks $BROWSER; macOS ignores it and
+    # runs `open`, so an `open` that does nothing comes first on the PATH.
+    path = f"{no_open_folder()}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
+    os.execvpe("npx", ["npx", "-y", PACKAGE, url], {**os.environ, "BROWSER": "true", "PATH": path})
 
 
 def login(url: str) -> int:

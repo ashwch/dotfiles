@@ -23,7 +23,8 @@ class McpRemoteQuiet(unittest.TestCase):
         npx.chmod(0o755)
 
     def run_it(self, *args):
-        env = {**os.environ, "PATH": f"{self.home}:{os.environ['PATH']}", "MCP_REMOTE_CONFIG_DIR": str(self.home), "BROWSER": "open"}
+        env = {**os.environ, "PATH": f"{self.home}:{os.environ['PATH']}", "MCP_REMOTE_CONFIG_DIR": str(self.home), "BROWSER": "open",
+               "XDG_CACHE_HOME": str(self.home / "cache")}
         start = time.time()
         result = subprocess.run([str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=20)
         return result, time.time() - start
@@ -49,6 +50,16 @@ class McpRemoteQuiet(unittest.TestCase):
                 self.tokens.write_text(json.dumps(tokens))
                 self.assertEqual(self.run_it(URL)[0].returncode, 0)
                 self.assertEqual(self.calls.read_text(), f"BROWSER=true -y mcp-remote@0.16.7 {URL}\n")
+
+    def test_the_open_command_does_nothing(self):  # macOS: mcp-remote runs `open` and ignores $BROWSER
+        self.fake_npx("open https://x/authorize")
+        decoy = self.home / "open"
+        decoy.write_text(f'#!/bin/sh\necho "page opened" >> "{self.calls}"\n')
+        decoy.chmod(0o755)
+        self.tokens.write_text('{"refresh_token": "r"}')
+        for _ in range(2):  # the second run finds the folder already there
+            self.assertEqual(self.run_it(URL)[0].returncode, 0)
+        self.assertNotIn("page opened", self.calls.read_text())
 
     def test_login_keeps_the_browser_shows_the_tunnel_and_ends_when_saved(self):
         self.fake_npx(f"""echo 'https://x/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A33052%2Fcb&a=b' >&2
