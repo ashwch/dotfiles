@@ -69,6 +69,7 @@ To rebuild my own server, start from [its encrypted runbook](private/xonix/READM
 | `dotfiles-sync` | Sync now |
 | `agent-usage` | How much of each coding agent's plan is left |
 | `agent-instructions show` | Print the shared agent instructions |
+| `mcp-remote-quiet login URL` | Sign in to a remote MCP server once, for agents that connect through `mcp-remote-quiet URL`. They never open a sign-in page themselves |
 | `guides status` | Which agent guides changed since the last save |
 | `private-configs status` | Which private configs changed since the last save |
 | `secrets edit` | Edit the encrypted environment secrets |
