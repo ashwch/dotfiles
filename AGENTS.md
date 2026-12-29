@@ -91,6 +91,7 @@ dotfiles/
 ├── bin/dotfiles-sync         # Pull and apply main every 10 minutes on each machine
 ├── bin/guides                # ~/guides, encrypted as private/guides.tar.gz.sops
 ├── bin/agent-usage           # Plan usage left for Claude, Codex, agy and Pi on this machine
+├── bin/send-to-samsung      # Photos and files to the Android phone (adb), into an album Google Photos can back up
 ├── private/xonix/            # Encrypted remote dev server runbook (README.md explains)
 ├── .claude/                  # Claude Code settings
 ├── Brewfile                  # Dependencies

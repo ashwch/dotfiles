@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Send files to the owner's Samsung (or any Android) phone, over Wi-Fi or a cable.
+
+  send-to-samsung ~/Pictures/trip                 a folder, or any number of files
+  send-to-samsung --album "Istanbul" *.jpg        photos go into this album
+  send-to-samsung --dry-run ~/Pictures/trip       only show what would happen
+
+Photos and videos land in DCIM/<album> ("From Mac" unless you name one), where Gallery and Google Photos find
+them; everything else in Download/From Mac. Originals are copied bit for bit and each copy is compared with the
+original. Sending the same file again skips it; another file with the same name gets "-2". Nothing on the phone is
+ever overwritten or deleted.
+
+First time: on the phone open Settings > Developer options > Wireless debugging > Pair device with pairing code, then
+  send-to-samsung --pair IP:PORT CODE
+"""
+import argparse, hashlib, os, re, shlex, subprocess, sys, tempfile, time
+
+MEDIA = set("jpg jpeg png heic heif webp gif avif tif tiff bmp arw dng cr2 cr3 nef raf rw2 orf mp4 mov m4v 3gp mkv webm".split())
+ROOT = "/sdcard"
+serial = None
+
+
+def adb(*a, check=True, timeout=60):
+    r = subprocess.run(["adb", *(["-s", serial] if serial else []), *a], capture_output=True, text=True, timeout=timeout)
+    if check and r.returncode:
+        raise RuntimeError((r.stderr or r.stdout).strip()[-300:] or "adb failed")
+    return r.stdout
+
+
+def shell(cmd, **k):
+    return adb("shell", cmd, **k)
+
+
+def devices():
+    return [l.split()[0] for l in adb("devices").splitlines()[1:] if l.split()[1:2] == ["device"]]
+
+
+def find_phone():
+    """The connected phone; otherwise a paired one that announces itself on this Wi-Fi."""
+    global serial
+    for turn in range(4):
+        found = devices()
+        if not found and turn:
+            for l in adb("mdns", "services", check=False).splitlines():
+                m = re.search(r"_adb-tls-connect\S*\s+(\S+:\d+)", l)
+                if m:
+                    adb("connect", m[1], check=False, timeout=15)
+            found = devices()
+        # one phone can show up twice, over the cable and over Wi-Fi
+        phones = {}
+        for d in found:
+            serial = d
+            phones.setdefault(shell("getprop ro.serialno").strip(), d)
+        serial = None
+        if len(phones) > 1:
+            sys.exit("More than one phone is connected. Disconnect the others first.")
+        if phones:
+            serial = next(iter(phones.values()))
+            return shell("getprop ro.product.model").strip()
+        time.sleep(1.5)
+    sys.exit("The phone isn't reachable. It must be on this Wi-Fi with Wireless debugging on (Settings > Developer options),\n"
+             "or plugged in by cable with USB debugging on. First time: send-to-samsung --help")
+
+
+def collect(paths):
+    out = []
+    for p in paths:
+        if os.path.isdir(p):
+            for d, dirs, files in os.walk(p):
+                dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+                out += [os.path.join(d, f) for f in sorted(files) if not f.startswith(".")]
+        elif os.path.isfile(p):
+            out.append(p)
+        else:
+            sys.exit(f"Not found: {p}")
+    return list(dict.fromkeys(os.path.realpath(p) for p in out))
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while b := f.read(1 << 20):
+            h.update(b)
+    return h.hexdigest()
+
+
+def remote_hashes(folder):
+    """name -> sha256 for the files directly in a folder on the phone."""
+    o = shell(f"cd {shlex.quote(folder)} 2>/dev/null && find . -maxdepth 1 -type f -exec sha256sum {{}} +", check=False, timeout=1800)
+    return {m[2]: m[1] for m in re.finditer(r"^([0-9a-f]{64})\s+\./(.+)$", o, re.M)}
+
+
+def plan(files, album):
+    """-> [(local, folder, name, hash)] still to send, and how many are there already."""
+    todo, there, known = [], 0, {}
+    for f in files:
+        base = os.path.basename(f)
+        # characters that Android's shared storage refuses
+        name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", base)
+        media = name.rsplit(".", 1)[-1].lower() in MEDIA
+        folder = f"{ROOT}/DCIM/{album}" if media else f"{ROOT}/Download/From Mac"
+        have = known.setdefault(folder, None) or remote_hashes(folder)
+        known[folder] = have
+        h = sha(f)
+        if h in have.values():
+            there += 1
+            continue
+        stem, dot, ext = name.rpartition(".")
+        if not dot:
+            stem, ext = name, ""
+        taken, n = {x.lower() for x in have}, 2
+        while name.lower() in taken:  # the phone's storage ignores upper and lower case
+            name = f"{stem}-{n}{dot}{ext}"
+            n += 1
+        have[name] = h
+        todo.append((f, folder, name, h))
+    return todo, there
+
+
+def size(n):
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("files", nargs="*")
+    p.add_argument("--album", default="From Mac", help="folder under DCIM for photos and videos")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--pair", nargs=2, metavar=("IP:PORT", "CODE"))
+    p.add_argument("--connect", metavar="IP:PORT", help="if the phone isn't found by itself")
+    a = p.parse_args()
+    if a.pair:
+        o = adb("pair", *a.pair, check=False, timeout=40)
+        if "Successfully paired" not in o:
+            sys.exit("Pairing failed. The code and port change each time; keep that screen open on the phone.")
+        print("Paired.")
+    if a.connect:
+        adb("connect", a.connect, check=False, timeout=20)
+    if not a.files and not (a.pair or a.connect):
+        p.error("which files?")
+    if not re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f.][^\\/:*?"<>|\x00-\x1f]{0,60}', a.album):
+        p.error("that album name can't be a folder on the phone")
+    model = find_phone()
+    if not a.files:
+        return print(f"Connected to {model}.")
+    files = collect(a.files)
+    todo, there = plan(files, a.album)
+    total = sum(os.path.getsize(t[0]) for t in todo)
+    print(f"{model}: {len(todo)} files to send ({size(total)}), {there} already there")
+    if a.dry_run or not todo:
+        for f, folder, name, _ in todo[:20]:
+            print(f"  {folder.removeprefix(ROOT + '/')}/{name}")
+        return
+    free = int(shell(f"df -k {ROOT}").splitlines()[-1].split()[3]) * 1024
+    if total + 1_000_000_000 > free:
+        sys.exit(f"Not enough space on the phone: {size(free)} free, {size(total)} needed plus 1 GB to spare.")
+    bad, t0, sent = [], time.time(), 0
+    folders = sorted({t[1] for t in todo})
+    for folder in folders:
+        shell(f"mkdir -p {shlex.quote(folder)}")
+        batch = [t for t in todo if t[1] == folder]
+        for i in range(0, len(batch), 25):
+            part = batch[i:i + 25]
+            # Links give each file its name on the phone; adb push -a keeps the date.
+            with tempfile.TemporaryDirectory(prefix="send-to-samsung-") as tmp:
+                for f, _, name, _ in part:
+                    os.symlink(f, os.path.join(tmp, name))
+                adb("push", "-a", *(os.path.join(tmp, t[2]) for t in part), folder + "/", timeout=7200)
+            sent += sum(os.path.getsize(t[0]) for t in part)
+            print(f"\r  {size(sent)} of {size(total)}, {sent / 1e6 / max(1, time.time() - t0):.0f} MB/s ", end="", flush=True)
+        print()
+        now = remote_hashes(folder)
+        bad += [t[2] for t in batch if now.get(t[2]) != t[3]]
+    # Tell Android about the new files, so that Gallery and Google Photos see them at once.
+    shell("content call --method scan_volume --uri content://media --arg external_primary", check=False, timeout=600)
+    if bad:
+        sys.exit(f"{len(bad)} files didn't arrive intact: {', '.join(bad[:5])}. Run the same command again.")
+    print(f"Done: {len(todo)} files, each compared with the original. In: {', '.join(f.removeprefix(ROOT + '/') for f in folders)}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except FileNotFoundError as e:
+        sys.exit("adb is missing: brew install --cask android-platform-tools" if e.filename == "adb" else str(e))
+    except (RuntimeError, subprocess.TimeoutExpired) as e:
+        sys.exit(f"The phone stopped answering: {e}")
+    except KeyboardInterrupt:
+        sys.exit("\nStopped. Run the same command again to send the rest.")
