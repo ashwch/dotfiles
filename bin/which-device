@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Which device is this Rex tab being used from?
+
+  which-device           one line, for people and for any agent: iPhone "iphone181", 52 columns wide
+  which-device --json    the same as data
+  which-device --hook    for Claude Code's UserPromptSubmit hook: tells the agent with every message
+
+Rex gives each tab an owner: the app whose screen size the tab uses right now, so the device it was last used on.
+Without Rex, or if no device has the tab open, it says nothing (exit 1; the hook always exits 0).
+"""
+import json, os, re, subprocess, sys
+
+ADVICE = {
+    "phone": "Small screen: answer first, keep it short, no wide tables, links to tap instead of file paths, and nothing they would have to type at length.",
+    "tablet": "Medium screen: keep tables narrow, and prefer links over file paths.",
+    "computer": "",
+}
+
+
+def rex(*a):
+    r = subprocess.run(["rex", *a], capture_output=True, text=True, timeout=2, stdin=subprocess.DEVNULL)
+    return json.loads(r.stdout) if r.returncode == 0 else {}
+
+
+def clean(s):
+    """Labels come from the device, so keep them short and plain before an agent reads them."""
+    return re.sub(r"[^\w .()'’-]", "", str(s or ""))[:40].strip()
+
+
+def device():
+    block = os.environ.get("REX_BLOCK")
+    # A Claude session in the background serves several tabs, so its REX_BLOCK can name the wrong one.
+    if not block or os.environ.get("CLAUDE_JOB_DIR"):
+        return None
+    size = rex("block", "call", "-b", block, "size")
+    owner = size.get("owner")
+    c = next((c for c in rex("client", "ls", "--json").get("clients") or [] if owner and c.get("client_id") == owner), None)
+    if not c or (c.get("info") or {}).get("kind") != "app":
+        return None
+    info, node = c["info"], clean((c.get("principal") or {}).get("node"))
+    platform, label, columns = info.get("platform") or "", clean(info.get("label")) or node, size.get("columns") or 0
+    hint = f"{label} {node}".lower()
+    if platform == "ios":
+        tablet = "ipad" in hint or ("iphone" not in hint and columns >= 90)
+        name, kind = ("iPad", "tablet") if tablet else ("iPhone", "phone")
+    elif platform == "android":
+        name, kind = "Android device", "phone" if columns < 90 else "tablet"
+    else:
+        name, kind = {"macos": "Mac", "windows": "Windows PC", "linux": "Linux computer", "web": "browser"}.get(platform, "device"), "computer"
+    return {"name": name, "label": label, "kind": kind, "columns": columns, "client_id": owner}
+
+
+def text(d):
+    return d["name"] + (f' "{d["label"]}"' if d["label"] else "") + (f', {d["columns"]} columns wide' if d["columns"] else "")
+
+
+def main():
+    hook = "--hook" in sys.argv
+    try:
+        # Messages that another agent or a finished job put into the tab don't come from a device.
+        if hook and re.match(r"\s*(<task-notification|<peer_|-{3} ?(BEGIN )?PEER|\[SYSTEM)", json.load(sys.stdin).get("prompt") or ""):
+            return 0
+        d = device()
+    except Exception:  # never hold up a message
+        d = None
+    if not d:
+        return 0 if hook else 1
+    if hook:
+        print(f"Device: this message most likely came from the owner's {text(d)}. {ADVICE[d['kind']]}".strip())
+    else:
+        print(json.dumps(d) if "--json" in sys.argv else text(d))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

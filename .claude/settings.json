@@ -75,6 +75,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/dotfiles/bin/which-device\" --hook",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [
